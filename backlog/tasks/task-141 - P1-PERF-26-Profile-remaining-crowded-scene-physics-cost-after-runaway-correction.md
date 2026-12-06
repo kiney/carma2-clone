@@ -3,17 +3,18 @@ id: TASK-141
 title: >-
   [P1] PERF-26: Profile remaining crowded-scene physics cost after runaway
   correction
-status: next
+status: backlog
 assignee: []
 created_date: '2026-10-30 22:00'
+updated_date: '2026-10-30 22:14'
 labels:
   - priority-1
   - PERF-26
   - topic-performance
   - topic-physics
 dependencies: []
-priority: high
-ordinal: 1004
+priority: medium
+ordinal: 6103
 ---
 
 ## Description
