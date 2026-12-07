@@ -12,6 +12,8 @@ import {
   nativeSpherePairRows,
 } from "../src/physics/sphere-body.ts";
 import { guardPairTrajectory } from "../src/physics/pair-guard.ts";
+import { parseNonCarMechanics } from "../src/noncars.ts";
+import { createNonCarBody } from "../src/physics/noncar-body.ts";
 import {
   createMovingWorldBody,
   prepareMovingWorldPose,
@@ -172,6 +174,81 @@ test("native sphere floor contacts enter the impulse solver and survive repeated
     "sever quiet does not release state2/header when callbackbit2 is clear",
   );
   assert.equal(sim.phil.count, 1);
+  assert.equal(body.doNothing, true, "settled severed limb enters quiet sleep");
+  assert.equal(body.properties.immovable, true);
+});
+
+test("quiet severed limbs skip force and world work, sync once, and wake on a moving part", () => {
+  const sim = simulation([floor]),
+    body = admit(sim, makeBody("SPHERE", [-1, 0.12, -1], [0, -3, 0]));
+  for (let i = 0; i < 80; i++) sim.step();
+  assert.equal(body.doNothing, true);
+  let forces = 0,
+    worlds = 0,
+    syncs = 0;
+  const free = sim.applyPedFreeForces.bind(sim),
+    world = sim.worldContacts.bind(sim),
+    sync = sim.syncActor.bind(sim);
+  sim.applyPedFreeForces = (...args) => {
+    if (args[0] === body) forces++;
+    return free(...args);
+  };
+  sim.worldContacts = (...args) => {
+    if (args[0] === body) worlds++;
+    return world(...args);
+  };
+  sim.syncActor = (value) => {
+    if (value === body) syncs++;
+    return sync(value);
+  };
+  const settled = body.state.position.clone();
+  sim.step();
+  assert.equal(forces, 0);
+  assert.equal(worlds, 0);
+  assert.equal(syncs, 1);
+  assert.deepEqual(body.state.position, settled);
+  assert.equal(sim.phil.getHeader(body).flags & 2, 0);
+
+  const mechanics = parseNonCarMechanics(
+    "101\n7\n0,0,0\n0,-.02,0\n1\nbox\n-.02,-.02,-.02\n.02,.02,.02\n.08,.08\n.2,.2,.2\n0\n0\n0\nEND",
+  );
+  const striker = createNonCarBody(new Object3D(), mechanics);
+  striker.state.position.set(-1.12, settled.y, -1);
+  sim.world.setNonCarParticipation = () => {};
+  sim.addNonCar(striker);
+  sim.admitNonCar(striker, { wake: true });
+  striker.state.velocity.set(5, 0, 0);
+  sim.step();
+  assert.ok(
+    sim.lastImpacts.some(
+      (row) =>
+        ((row.a === body && row.b === striker) ||
+          (row.b === body && row.a === striker)) &&
+        row.normalImpulse > 0,
+    ),
+  );
+  assert.equal(
+    body.doNothing,
+    false,
+    "actual part contact wakes the quiet limb",
+  );
+  assert.equal(body.properties.immovable, false);
+  assert.ok(body.state.velocity.x > 0);
+  sim.step();
+  assert.ok(forces > 0, "woken limb resumes normal force preparation");
+});
+
+test("an impulse applied to a quiet limb wakes it before free forces", () => {
+  const sim = simulation([floor]),
+    body = admit(sim, makeBody("SPHERE", [-1, 0.12, -1], [0, -3, 0]));
+  for (let i = 0; i < 80; i++) sim.step();
+  assert.equal(body.doNothing, true);
+  const before = body.state.position.clone();
+  body.state.velocity.set(2, 1, 0);
+  sim.step();
+  assert.equal(body.doNothing, false);
+  assert.ok(body.state.position.x > before.x);
+  assert.ok(body.state.position.y > before.y);
 });
 
 test("BOX/sphere source face rows retain target-first old torque points", () => {

@@ -132,3 +132,17 @@ server. It is not imported by the app or bundled into production.
 
 Raw reports are ignored under `artifacts/perf-06-07-*.json`; original assets and
 asset-derived fixtures are never committed.
+
+## PERF-28 sphere bodies and sleeping limbs
+
+A stationary polygonal target keeps its tight transformed bounds when a sphere
+is present. Sphere envelopes carry the combined 0.01-unit allowance from the
+two narrow-phase probe boxes. The guard reuses body radii within a phase and
+retains them across phases only for immutable hulls with the same local COM.
+
+Settled severed limbs retain their PHIL registration and collision geometry.
+The simulation skips free forces and quiet-state integration until a contact
+or external velocity wakes the body. The final pose is published once per
+tick. The pair-guard regression checks a near-tolerance sphere contact and a
+remote sphere beside static geometry. The bone simulation regression settles
+a limb, counts force and world queries, then strikes it with an active noncar.

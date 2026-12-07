@@ -3375,12 +3375,22 @@ export class VehicleSimulation {
       body.headerFlags = header.flags;
       const state = this.pedBoneQuiet.get(body)!;
       state.requiredProviders.clear();
+      // Keep native state2/flag2-clear sever ownership while dormant. Geometry
+      // contacts still discover this immovable target and wake its quiet ring.
+      // A caller-supplied impulse must also wake before free-force preparation.
+      if (
+        body.doNothing &&
+        (body.state.velocity.lengthSq() !== 0 ||
+          body.state.angularVelocity.lengthSq() !== 0)
+      )
+        this.wakeQuietPhysics(body, true);
+      body.properties.immovable = header.state === 1 || body.doNothing;
+      if (body.properties.immovable) continue;
       this.applyPedFreeForces(
         body,
         state.gravityIncrement,
         state.requiredProviders,
       );
-      body.properties.immovable = header.state === 1 || body.doNothing;
       state.beforeWorldV.copy(body.state.velocity);
       state.beforeLocalOmega
         .copy(body.state.angularVelocity)
@@ -3666,7 +3676,7 @@ export class VehicleSimulation {
         );
         state.inertiaScale = 1;
       }
-      if (body.headerState !== 2) continue;
+      if (body.headerState !== 2 || body.doNothing) continue;
       body.localOmega
         .copy(body.state.angularVelocity)
         .applyQuaternion(body.state.orientation.clone().invert());
@@ -3741,7 +3751,6 @@ export class VehicleSimulation {
     for (const body of this.pedBoneBodies) {
       const header = this.phil.getHeader(body);
       if (header?.state !== 2) continue;
-      this.syncActor(body);
       // Detached type5 has no character moved/halt/get-up dispatch. Initial
       // sever callbackbit2=false retains active registration even at ec1.
       if (body.doNothing && header.flags & 2) {

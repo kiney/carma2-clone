@@ -3,9 +3,10 @@ id: TASK-143
 title: >-
   [P1] PERF-28: Scope sphere broadphase expansion in BodyTrajectoryGuard and
   sleep idle pedBoneBodies
-status: next
+status: done
 assignee: []
 created_date: '2026-12-06 23:44'
+updated_date: '2026-12-07 00:17'
 labels:
   - PERF-28
   - priority-1
@@ -47,9 +48,9 @@ Scope and constraints:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 In BodyTrajectoryGuard.run, the presence of a sphere body no longer disables the constant-pose immovable fast path for non-sphere immovable bodies; sphere collision guard accuracy is preserved.
-- [ ] #2 Duplicate syncActor() calls per tick for pedBoneBodies are eliminated, and settled/quiet severed bone bodies do not consume active per-tick world/force work while still waking cleanly on impact.
-- [ ] #3 Targeted tests (pair-guard, adaptive-pair-guard, sphere-contact, ped-bone-simulation), full npm test, and npm run build pass without regressions.
+- [x] #1 In BodyTrajectoryGuard.run, the presence of a sphere body no longer disables the constant-pose immovable fast path for non-sphere immovable bodies; sphere collision guard accuracy is preserved.
+- [x] #2 Duplicate syncActor() calls per tick for pedBoneBodies are eliminated, and settled/quiet severed bone bodies do not consume active per-tick world/force work while still waking cleanly on impact.
+- [x] #3 Targeted tests (pair-guard, adaptive-pair-guard, sphere-contact, ped-bone-simulation), full npm test, and npm run build pass without regressions.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -70,3 +71,9 @@ Scope and constraints:
    - Settled pedBoneBodies do not run redundant syncActor or full active world sweeps every tick, yet wake/react properly if hit.
 5. Run node --import tsx tests/pair-guard.test.mjs, tests/adaptive-pair-guard.test.mjs, tests/ped-bone-simulation.test.mjs, npm test, and npm run build.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Scoped the joint sphere-probe margin to sphere envelopes and kept static hull bounds tight. Idle severed bodies skip free-force and quiet work, wake on contact or external velocity, and publish one actor pose per tick. Focused pair, sphere, quiet and wake regressions pass. Full suite: 3807 passed, 1 skipped. Production build passes. Isolated Chromium on Stock and Advanced observed actual Eagle contacts with HEAD and BOX, road support, and release of both headers. The drive fixture now applies throttle after unpausing and isolates background traffic.
+<!-- SECTION:NOTES:END -->

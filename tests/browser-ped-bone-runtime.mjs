@@ -108,13 +108,17 @@ try {
       document.querySelector("#track-select").value = track;
       document.querySelector("#car-select").value = carPath;
       await c.loadRace();
-      c.paused = false;
+      // Asset loading and screenshots must not advance the detached fixtures
+      // before the controlled driver actually holds throttle.
+      c.paused = true;
       document.querySelector("#panel").hidden = true;
     }, path);
     await page.waitForFunction(
       () => window.carma?.simulation && window.carma?.player,
     );
-    await page.waitForTimeout(500);
+    await page.waitForFunction(
+      () => window.carma.populationLoadState.opponents.state !== "loading",
+    );
 
     let fixture;
     try {
@@ -138,10 +142,11 @@ try {
             dataRoot,
           );
           const player = c.player;
-          const forward = player.state.velocity.clone();
+          const forward = player.state.velocity
+            .clone()
+            .set(0, 0, -1)
+            .applyQuaternion(player.state.orientation);
           forward.y = 0;
-          if (forward.lengthSq() < 0.01)
-            forward.set(0, 0, -1).applyQuaternion(player.state.orientation);
           forward.normalize();
           const rootPosition = player.state.position
             .clone()
@@ -284,6 +289,21 @@ try {
             forward.clone().multiplyScalar(1),
           );
           c.simulation.sync(player);
+          const trafficStates = c.simulation.cars
+            .filter((body) => body !== player)
+            .map((body) => ({
+              body,
+              active: c.simulation.isCarPhysicsActive(body),
+            }));
+          const isolateDriver = () => {
+            // The AI dispatcher may reactivate opponents between render
+            // frames. Exclude them before every physics step so a random
+            // starting-grid shunt cannot steer Eagle around both fixtures.
+            for (const { body } of trafficStates)
+              if (c.simulation.isCarPhysicsActive(body))
+                c.simulation.setCarPhysicsActive(body, false);
+          };
+          isolateDriver();
           const impactFailures = [];
           const originalApplyImpactDamage = c.simulation.applyImpactDamage.bind(
             c.simulation,
@@ -361,6 +381,7 @@ try {
           let worldContactRows = 0;
           const originalStep = c.simulation.step.bind(c.simulation);
           c.simulation.step = (...args) => {
+            isolateDriver();
             const result = originalStep(...args);
             let bodyWorldContacts = 0;
             for (const impact of c.simulation.lastImpacts) {
@@ -519,7 +540,7 @@ try {
             dataRoot,
             track: c.track?.path ?? null,
             driver:
-              "controlled fixture placed in live Eagle velocity direction; real simulation and actual car contact expected",
+              "paused fixture setup in Eagle heading; W-driven simulation with opponent physics excluded; actual car contact expected",
             personality: template.form.name,
             boneCount: template.bones.length,
             move30: { status: selection.status, moveId: instance.moveId },
@@ -590,6 +611,7 @@ try {
               carPositionAfter: player.state.position.toArray(),
               heading: forward.toArray(),
               launchSpeed: 1,
+              isolatedOpponentCount: trafficStates.length,
             },
           };
           window.__pedBoneFixture = {
@@ -604,6 +626,7 @@ try {
             originalStep,
             impactFailures,
             originalApplyImpactDamage,
+            trafficStates,
           };
           return initial;
         },
@@ -644,7 +667,6 @@ try {
       c.camera.position.copy(oldPosition);
       c.camera.quaternion.copy(oldQuaternion);
       c.camera.updateMatrixWorld(true);
-      c.paused = false;
       return data;
     });
     await writeFile(
@@ -657,6 +679,20 @@ try {
       position: window.carma.player.state.position.toArray(),
     }));
     caseResult.driveStart = driveStart;
+    await page.evaluate(() => {
+      window.carma.paused = false;
+      // setPaused clears held keys. Enter normal KeyW input in this same
+      // browser task so no physics frame runs before throttle is present.
+      document
+        .querySelector("#view")
+        .dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "w",
+            code: "KeyW",
+            bubbles: true,
+          }),
+        );
+    });
     await page.keyboard.down("w");
     let driveProgress = null;
     let peakSimulatedMs = 0;
@@ -710,6 +746,9 @@ try {
       }
     }
     await page.keyboard.up("w");
+    await page.evaluate(() => {
+      window.carma.paused = true;
+    });
     const after = await page.evaluate(() => {
       const c = window.carma;
       const { headBody, boxBody, instance } = window.__pedBoneFixture;
@@ -915,18 +954,23 @@ try {
         instance,
         originalStep,
         originalApplyImpactDamage,
+        trafficStates,
       } = window.__pedBoneFixture;
       c.simulation.step = originalStep;
       c.simulation.applyImpactDamage = originalApplyImpactDamage;
+      const headersBeforeRemoval = c.simulation.phil.count;
       c.simulation.removePedBoneBody(headBody);
       c.simulation.removePedBoneBody(boxBody);
       const headersAfterRemoval = c.simulation.phil.count;
+      for (const { body, active } of trafficStates)
+        c.simulation.setCarPhysicsActive(body, active);
       instance.group.removeFromParent();
       headBody.actor.removeFromParent();
       boxBody.actor.removeFromParent();
       window.__pedBoneFixture = null;
       c.paused = false;
       return {
+        headersBeforeRemoval,
         headersAfterRemoval,
         headHeader: c.simulation.phil.getHeader(headBody),
         boxHeader: c.simulation.phil.getHeader(boxBody),
@@ -934,7 +978,7 @@ try {
     });
     verify(
       caseResult.teardown.headersAfterRemoval ===
-        fixture.philsBeforeDrive - 2 &&
+        caseResult.teardown.headersBeforeRemoval - 2 &&
         caseResult.teardown.headHeader === null &&
         caseResult.teardown.boxHeader === null,
       "teardown must release both PHIL headers",

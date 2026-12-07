@@ -90,13 +90,24 @@ export function attachmentRoot(body: RigidBody): RigidBody {
   return body;
 }
 
+const immutableRadii = new WeakMap<
+  CollisionHull[],
+  { center: Vector3; radius: number }
+>();
 function radius(body: HullBody) {
   if (isNativeSphereBody(body))
     return (
-      new Vector3(...body.shape.center).distanceTo(
-        body.properties.centerOfMass,
+      Math.hypot(
+        body.shape.center[0] - body.properties.centerOfMass.x,
+        body.shape.center[1] - body.properties.centerOfMass.y,
+        body.shape.center[2] - body.properties.centerOfMass.z,
       ) + body.shape.radius
     );
+  // Mutable crash shapes have no revision certificate. Only producer-sealed
+  // source geometry may survive a phase without rescanning its vertices.
+  const immutable = hasImmutableCollisionHulls(body.hulls);
+  const cached = immutable ? immutableRadii.get(body.hulls) : undefined;
+  if (cached?.center.equals(body.properties.centerOfMass)) return cached.radius;
   let result = 0;
   for (const hull of body.hulls)
     for (const vertex of hull.vertices)
@@ -104,6 +115,11 @@ function radius(body: HullBody) {
         result,
         vertex.distanceTo(body.properties.centerOfMass),
       );
+  if (immutable)
+    immutableRadii.set(body.hulls, {
+      center: body.properties.centerOfMass.clone(),
+      radius: result,
+    });
   return result;
 }
 function at(body: HullBody, path: PosePath, fraction: number) {
@@ -177,6 +193,7 @@ class ImmutableGuardGeometry {
 /** Moving geometry has phase lifetime. Persistent static reuse additionally
  * requires deep source immutability and an exact constant-pose certificate. */
 class GuardWorkingSet {
+  private radii = new Map<HullBody, number>();
   // Native fixed props have one explicit constant path for this phase. They
   // need one entry, not two nested maps and a time-sample map per prop.
   private constants = new Map<
@@ -192,6 +209,14 @@ class GuardWorkingSet {
     private immutable?: ImmutableGuardGeometry,
     readonly edgeDiagnostics?: EdgeFeatureDiagnostics,
   ) {}
+  radius(body: HullBody): number {
+    let value = this.radii.get(body);
+    if (value === undefined) {
+      value = radius(body);
+      this.radii.set(body, value);
+    }
+    return value;
+  }
   count(
     key:
       | "clearanceHullTests"
@@ -533,8 +558,8 @@ export function guardPairTrajectory(
     relative
       .slice(1)
       .reduce((sum, value, i) => sum + value.distanceTo(relative[i]), 0) +
-    ta.angle * radius(a) +
-    tb.angle * radius(b);
+    ta.angle * (workingSet?.radius(a) ?? radius(a)) +
+    tb.angle * (workingSet?.radius(b) ?? radius(b));
   if (motion < 1e-12) return 1;
   const steps = Math.min(
     128,
@@ -781,13 +806,10 @@ export class BodyTrajectoryGuard {
       if (previous === undefined) temporalGroups.set(group, i);
       else union(previous, i);
     });
-    // Analytic sphere emitters have float/tolerance contacts outside tight hull
-    // bounds. Preserve the previous envelope whenever any sphere participates.
-    const hasSphere = bodies.some(isNativeSphereBody);
     const bounds = bodies.map((body) => {
       const path = paths.get(body)!;
       if (
-        !hasSphere &&
+        !isNativeSphereBody(body) &&
         body.properties.immovable &&
         path.stable &&
         path.constantPose
@@ -809,9 +831,13 @@ export class BodyTrajectoryGuard {
           [0, 0.25, 0.5, 0.75, 1].map((t) => center(path(t))),
         )
       ).expandByScalar(
-        radius(body) +
+        workingSet.radius(body) +
           2 * body.properties.centerOfMass.length() +
-          DEPTH_EPSILON,
+          DEPTH_EPSILON +
+          // Sphere-pair probes expand BOTH participant AABBs by .005. Put
+          // that combined clearance on the sphere so unrelated static hulls
+          // retain their tight bounds, including when a limb is registered.
+          (isNativeSphereBody(body) ? 0.01 : 0),
       );
     });
     const candidates = this.broadphase.pairs(bodies, bounds, diagnostics);

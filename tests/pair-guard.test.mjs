@@ -10,6 +10,7 @@ import {
 } from "../src/physics/geometry.ts";
 import {
   attachmentRoot,
+  BodyTrajectoryGuard,
   guardPairTrajectory,
   guardBodyTrajectories,
 } from "../src/physics/pair-guard.ts";
@@ -19,6 +20,7 @@ import {
   VehicleSimulation,
 } from "../src/physics/simulation.ts";
 import { originalCar } from "./support/original-car.mjs";
+import { createRigidBodyPosePath } from "../src/physics/rigid-path.ts";
 
 const v = (...args) => new Vector3(...args);
 function box(x, half = 0.2) {
@@ -53,6 +55,75 @@ function pathDepth(a, b, pa, pb, t) {
     ),
   );
 }
+
+function sphere(x, radius = 0.02) {
+  const body = box(x);
+  body.kind = "pedestrian-bone";
+  body.hulls = [];
+  radius = Math.fround(radius);
+  body.shape = {
+    type: "SPHERE",
+    center: [0, 0, 0],
+    radius,
+    radiusSquared: Math.fround(radius * radius),
+    bounds: { min: [-radius, -radius, -radius], max: [radius, radius, radius] },
+  };
+  return body;
+}
+
+test("a remote sphere preserves tight constant immovable bounds and avoids path sampling", () => {
+  const wall = box(0),
+    moving = box(0.5, 0.02),
+    limb = sphere(100);
+  wall.hulls = [buildBoxHull(v(-0.02, -1, -1), v(0.02, 1, 1))];
+  wall.properties.immovable = true;
+  const fixed = () => {
+    assert.fail("certified constant hull must not evaluate its trajectory");
+  };
+  fixed.stable = true;
+  fixed.constantPose = {
+    position: wall.state.position,
+    orientation: wall.state.orientation,
+  };
+  const paths = new Map([
+    [wall, fixed],
+    [moving, createRigidBodyPosePath(moving, 0.04)],
+    [limb, createRigidBodyPosePath(limb, 0.04)],
+  ]);
+  const diagnostics = {};
+  new BodyTrajectoryGuard().run(
+    [...paths.keys()],
+    paths,
+    undefined,
+    diagnostics,
+  );
+  assert.equal(diagnostics.pairGuardCalls, 0);
+  assert.equal(diagnostics.hullTransforms, 1);
+});
+
+test("sphere broadphase retains direct guard fractions for fixed and moving targets including tolerance shell", () => {
+  for (const immovable of [false, true]) {
+    for (const [start, velocity] of [
+      [-0.2, 10],
+      [-0.041, 0.01],
+    ]) {
+      const limb = sphere(start),
+        target = box(0, 0.02);
+      limb.state.velocity.x = velocity;
+      target.properties.immovable = immovable;
+      const a = createRigidBodyPosePath(limb, 0.04),
+        b = createRigidBodyPosePath(target, 0.04),
+        expected = guardPairTrajectory(limb, target, a, b),
+        paths = new Map([
+          [limb, a],
+          [target, b],
+        ]),
+        limits = new BodyTrajectoryGuard().run([limb, target], paths);
+      assert.ok(expected < 1, `fixture must contact: ${start}, ${immovable}`);
+      assert.equal(limits.get(limb), expected);
+    }
+  }
+});
 
 test("final pair guard clips a real crossing, including clear endpoints, without changing momentum", () => {
   const a = box(-2, 0.1),
