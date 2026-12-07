@@ -355,8 +355,15 @@ test("lazy texture load reads installed sequence and does not dispose Assets-own
   await smoke.loadTextures();
   assert.equal(paths.length, 21);
   assert.ok(paths[20].endsWith("flm20.PIX"));
+  const flame = smoke.group.children[0].children[0];
+  const version = flame.material.version;
+  assert.ok(flame.material.map);
   for (let n = 1; n <= 6; n++) smoke.update(n * 40, 40);
-  assert.equal(smoke.group.children[0].children[0].visible, true);
+  assert.equal(flame.visible, true);
+  assert.equal(flame.material.map, textures.get("flm01"));
+  smoke.update(280, 40);
+  assert.equal(flame.material.map, textures.get("flm02"));
+  assert.equal(flame.material.version, version);
   assert.equal(smoke.stats.glows, 1);
   let disposed = false;
   textures.get("smoke").addEventListener("dispose", () => {

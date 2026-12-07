@@ -488,7 +488,10 @@ export class WorldCollision {
       let members = this.staticMembership.get(node);
       if (!members) this.staticMembership.set(node, (members = new Set()));
       members.add(mesh);
-      this.staticChildren.set(node, [...node.children]);
+      this.staticChildren.set(
+        node,
+        node.children.filter((child) => !child.userData.worldSmashDecal),
+      );
     }
   }
   private rememberNativeMesh(actor: NativeOrderedActor, mesh: THREE.Mesh) {
@@ -519,11 +522,15 @@ export class WorldCollision {
       for (const mesh of this.staticMembership.get(actor) ?? [])
         affected.add(mesh);
       actor.traverse((node) => {
+        if (node.userData.worldSmashDecal) return;
         const children = this.staticChildren.get(node);
+        const collisionChildren = node.children.filter(
+          (child) => !child.userData.worldSmashDecal,
+        );
         if (
           !children ||
-          children.length !== node.children.length ||
-          node.children.some((child, i) => child !== children[i])
+          children.length !== collisionChildren.length ||
+          collisionChildren.some((child, i) => child !== children[i])
         )
           orderChanged = true;
         if (node instanceof THREE.Mesh && !node.userData.worldRenderBatch)
@@ -993,7 +1000,10 @@ export class WorldCollision {
     }
     prependNativeActor(scene.nonTrackActors, root);
     actor.traverse((object) =>
-      this.staticChildren.set(object, [...object.children]),
+      this.staticChildren.set(
+        object,
+        object.children.filter((child) => !child.userData.worldSmashDecal),
+      ),
     );
     this.retainedCloneRecords.set(actor, {
       actors: pairs.map((pair) => copies.get(pair.template)!),
@@ -1551,6 +1561,10 @@ export class WorldCollision {
         this.nativeGeometryOwners.set(actor, replacement);
         const mapping = new Map<number, number>();
         const sourceMapping = new Map<number, number>();
+        const nativeFaceIndices = new Map<number, number>();
+        for (const [index, face] of replacement.current.faces.entries())
+          if (!nativeFaceIndices.has(face.sourceFaceIndex))
+            nativeFaceIndices.set(face.sourceFaceIndex, index);
         for (
           let triangle = 0;
           triangle < (geo.index?.count ?? position.count) / 3;
@@ -1559,10 +1573,8 @@ export class WorldCollision {
           const sourceIndex = Math.floor(
             (geo.index?.getX(triangle * 3) ?? triangle * 3) / 3,
           );
-          const nativeIndex = replacement.current.faces.findIndex(
-            (face) => face.sourceFaceIndex === sourceIndex,
-          );
-          if (nativeIndex >= 0) mapping.set(nativeIndex, triangle);
+          const nativeIndex = nativeFaceIndices.get(sourceIndex);
+          if (nativeIndex !== undefined) mapping.set(nativeIndex, triangle);
           sourceMapping.set(triangle, sourceIndex);
         }
         this.nativeRuntimeFaceIndices.set(replacement, mapping);

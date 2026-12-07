@@ -143,11 +143,13 @@ test("source frame periods, full opacity, PIX sizing and native billboard UV", (
     [...sprite.geometry.getAttribute("uv").array],
     [0, 1, 0, 0, 1, 0, 1, 1],
   );
+  const version = sprite.material.version;
   runtime.update(1124);
   assert.equal(sprite.material.map, a);
   runtime.update(1125);
   assert.equal(sprite.material.map, b);
   assert.deepEqual(sprite.scale.toArray(), [1, 0.5, 1]);
+  assert.equal(sprite.material.version, version);
   runtime.update(1249);
   assert.equal(runtime.activeCount, 1);
   runtime.update(1250);
@@ -232,9 +234,11 @@ test("native 50-entry capacity never evicts active sprites and finished slots re
   assert.equal(scene.children.filter((sprite) => sprite.visible).length, 50);
   assert.equal(runtime.spawn([group()], v(), bounds, 1001), 0);
   assert.equal(scene.children.length, 50);
+  const firstMaterial = scene.children[0].material;
   runtime.update(1250);
   assert.equal(scene.children.length, 0);
   assert.equal(runtime.spawn([group()], v(), bounds, 1250), 1);
+  assert.equal(scene.children[0].material, firstMaterial);
   let disposed = 0;
   scene.children[0].material.addEventListener("dispose", () => disposed++);
   let mapDisposed = 0;

@@ -95,3 +95,18 @@ The full suite passed 3313 checks with five optional saved-capture skips and no 
 An explicitly scripted WAM producer fixture borrowed original Newcity ghost/noncar specs and resources without modifying files. Through the ordinary bound WAM callback it produced five priority 4 ghosts and one independent physical noncar, WebGL error 0. These effects are not authored in the installed WAMs. The existing positive prepared-material ordering diagnostic on that physical noncar is retained under the cross-producer fidelity work; it is not presented as solved here.
 
 Existing world producer regressions also passed all four Stock/Advanced ghost cases and four Newcity/Carrier physical-noncar cases. The ghost expiry harness now retains the clock value observed when its deadline predicate succeeds: the browser game clock's documented prediction can regress after a scheduling stall. The final snapshot must still contain no ghosts or priority-4 fragments. This corrects a false negative without changing clock, physics or fragment rules.
+
+## PERF-30 rendering cost during damage and repair
+
+Live geometry normals use reusable numeric buckets for exact XYZ smoothing.
+UV seams can separate and rejoin during deformation. A principal mesh changed
+by both crush and plastic flap movement refreshes once. A read-only comparison
+of all 804 faces in the 23 Stock Eagle3 DAT models produced byte-identical
+Float32 normals before and after the change.
+
+A new texture smash publishes the clipped geometry during preparation. Tier
+commits retain its vertex buffers and update collision metadata. Damage maps
+are shared within one destruction runtime by source and sampler. Each runtime
+owns and disposes its variants. Rendering a new flame or explosion frame swaps
+a bound map on a pooled material. Race loading prepares the mapped shader
+variants before driving starts.

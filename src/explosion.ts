@@ -10,6 +10,7 @@ import {
   Texture,
   Vector3,
 } from "three";
+import { createEmptyEffectTexture } from "./effect-texture";
 import type { SmashExplosion, SmashPair } from "./world-smash";
 import { mineRandomFloat, mineRandomInteger } from "./physics/mines";
 
@@ -115,13 +116,12 @@ interface ExplosionSprite {
   sprite: Sprite;
   start: number;
   period: number;
-  frames: SmashExplosion["frames"];
+  frames: readonly (Texture | undefined)[];
   scale: number;
   localOffset: Vector3;
   position: Vector3;
   orientation?: Quaternion;
   readTransform?: () => Matrix4;
-  textures?: ReadonlyMap<string, Texture>;
 }
 
 /** Visual effects only. Native Explode 0x4eaa70 / MungeExplosions 0x4ea860.
@@ -135,6 +135,8 @@ export class ExplosionRuntime {
   private readonly pool: (ExplosionSprite | undefined)[] =
     Array(EXPLOSION_CAPACITY);
   private readonly geometry = new BufferGeometry();
+  private readonly emptyMap = createEmptyEffectTexture();
+  private readonly sprites: Sprite[] = [];
   private readonly random: () => number;
   private readonly textures = new Map<string, Texture>();
   private readonly rotated = new Vector3();
@@ -161,6 +163,27 @@ export class ExplosionRuntime {
     );
     this.geometry.setIndex([0, 2, 1, 0, 3, 2]);
   }
+  private slotSprite(index: number) {
+    if (!this.sprites[index]) {
+      const material = new SpriteMaterial({
+        map: this.emptyMap,
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+      });
+      const sprite = new Sprite(material);
+      sprite.geometry = this.geometry;
+      sprite.name = "source-explosion";
+      this.sprites[index] = sprite;
+    }
+    return this.sprites[index];
+  }
+
+  /** One slot represents the shader used by every pooled explosion sprite. */
+  get shaderSample() {
+    return this.slotSprite(0);
+  }
+
   private key(name: string) {
     return name
       .replace(/\\/g, "/")
@@ -200,6 +223,11 @@ export class ExplosionRuntime {
     )
       throw new Error("Invalid explosion pose/bounds");
     this.update(timeMs);
+    let maps = this.textures;
+    if (textures) {
+      maps = new Map<string, Texture>();
+      for (const [name, texture] of textures) maps.set(this.key(name), texture);
+    }
     let spawned = 0;
     for (const group of groups.slice(0, 64)) {
       if (
@@ -228,6 +256,9 @@ export class ExplosionRuntime {
       )
         throw new Error("Invalid explosion group");
       const amount = mineRandomInteger(this.random, ...group.amount);
+      const frames = group.frames.map((frame) =>
+        maps.get(this.key(frame.pixelmap)),
+      );
       for (let i = 0; i < amount; i++) {
         const localOffset = new Vector3();
         for (const [axis, factors] of [
@@ -274,35 +305,19 @@ export class ExplosionRuntime {
           this.update(timeMs);
           return spawned;
         }
-        const material = new SpriteMaterial({
-          transparent: true,
-          depthWrite: false,
-          fog: false,
-          rotation,
-          opacity: 1,
-        });
-        const sprite = new Sprite(material);
-        sprite.geometry = this.geometry;
+        const sprite = this.slotSprite(slot);
+        sprite.material.rotation = rotation;
         sprite.visible = false;
-        sprite.name = "source-explosion";
         this.scene.add(sprite);
         this.pool[slot] = {
           sprite,
           start: timeMs + delay,
           period,
           scale,
-          frames: group.frames.slice(),
+          frames,
           position,
           orientation,
           readTransform,
-          textures: textures
-            ? new Map(
-                [...textures].map(([name, texture]) => [
-                  this.key(name),
-                  texture,
-                ]),
-              )
-            : undefined,
           localOffset,
         };
         spawned++;
@@ -322,19 +337,11 @@ export class ExplosionRuntime {
         this.release(i);
         continue;
       }
-      const texture =
-        frame < 0
-          ? undefined
-          : (entry.textures ?? this.textures).get(
-              this.key(entry.frames[frame].pixelmap),
-            );
+      const texture = entry.frames[frame];
       entry.sprite.visible = !!texture;
       if (!texture) continue;
       const material = entry.sprite.material;
-      if (material.map !== texture) {
-        material.map = texture;
-        material.needsUpdate = true;
-      }
+      material.map = texture;
       // Installed ReadExplosion 0x4ee672 overwrites authored opacity with100,
       // and MungeExplosions never applies a frame opacity. PIX alpha still works.
       material.opacity = 1;
@@ -361,11 +368,14 @@ export class ExplosionRuntime {
     const entry = this.pool[index];
     if (!entry) return;
     entry.sprite.removeFromParent();
-    entry.sprite.material.dispose();
+    entry.sprite.material.map = this.emptyMap;
     this.pool[index] = undefined;
   }
   dispose(): void {
     for (let i = 0; i < this.pool.length; i++) this.release(i);
+    for (const sprite of this.sprites) sprite.material.dispose();
+    this.sprites.length = 0;
+    this.emptyMap.dispose();
     this.geometry.dispose();
   }
 }

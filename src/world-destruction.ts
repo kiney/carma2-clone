@@ -23,7 +23,10 @@ import {
   restoreNativeSmashEdgeMasks,
   type NativeSmashEdgeState,
 } from "./world-smash-edge-flags";
-import { copyNativeTextureSampling } from "./native-material-render";
+import {
+  copyNativeTextureSampling,
+  nativeRenderMaterialSource,
+} from "./native-material-render";
 import {
   resolveFollowupActorSpec,
   type FollowupFace,
@@ -564,6 +567,10 @@ export class WorldDestruction {
   private ownedGeometry = new Set<BufferGeometry>();
   private ownedMaterials = new Set<Material>();
   private ownedTextures = new Set<Texture>();
+  private damageTextures = new WeakMap<
+    Texture,
+    Map<string, { map: Texture; version: number }>
+  >();
   private decals = new Set<Mesh>();
   private sharedSmashQueue?: NativeSmashQueue<WamSmashQueueContext>;
   private nextSmashIdentity = 1;
@@ -704,6 +711,7 @@ export class WorldDestruction {
     this.ownedGeometry.clear();
     this.ownedMaterials.clear();
     this.ownedTextures.clear();
+    this.damageTextures = new WeakMap();
     this.decals.clear();
   }
   /** Native predicted game time may regress after its stall correction.
@@ -1605,6 +1613,56 @@ export class WorldDestruction {
           entry.context.execute(entry.targetTier, entry.reachedTier, timeMs),
       );
   }
+  private damageTexture(source: Texture, material: Material): Texture {
+    const flags = nativeRenderMaterialSource(material)
+      ? (material.userData.c2NativeState?.flags ?? material.userData.c2Flags)
+      : undefined;
+    // Native materials override exactly these sampler bits. Other properties
+    // remain inherited from the pixelmap. Tile transforms are baked into UVs,
+    // so every cached damage map uses an identity matrix rather than the MAT's
+    // original/FUNK matrix. Distinct runtimes own independent cache lifetimes.
+    const sampling = [
+      typeof flags === "number"
+        ? (flags & 0x30000) | (flags & 0x10000 ? flags & 0x40000 : 0)
+        : "source",
+      source.mapping,
+      source.channel,
+      source.wrapS,
+      source.wrapT,
+      source.magFilter,
+      source.minFilter,
+      source.anisotropy,
+      source.format,
+      source.internalFormat,
+      source.type,
+      source.generateMipmaps,
+      source.premultiplyAlpha,
+      source.flipY,
+      source.unpackAlignment,
+      source.colorSpace,
+    ].join(",");
+    let variants = this.damageTextures.get(source);
+    if (!variants) this.damageTextures.set(source, (variants = new Map()));
+    const cached = variants.get(sampling);
+    if (cached) {
+      if (
+        cached.version !== source.version ||
+        cached.map.source !== source.source
+      ) {
+        cached.map.source = source.source;
+        cached.map.needsUpdate = true;
+        cached.version = source.version;
+      }
+      return cached.map;
+    }
+    const map = source.clone();
+    map.matrixAutoUpdate = false;
+    map.matrix.identity();
+    copyNativeTextureSampling(map, material);
+    variants.set(sampling, { map, version: source.version });
+    this.ownedTextures.add(map);
+    return map;
+  }
   private commitTexture(
     mesh: Mesh,
     data: MeshData,
@@ -1626,15 +1684,11 @@ export class WorldDestruction {
       out.diagnostics.push(`Missing smash pixelmap '${name ?? ""}'`);
       return;
     }
-    const map = texture.clone();
-    map.matrixAutoUpdate = false;
-    map.matrix.identity();
-    copyNativeTextureSampling(map, patch.material);
-    map.needsUpdate = true;
-    this.ownedTextures.add(map);
+    const map = this.damageTexture(texture, patch.material);
     const material = patch.material;
+    const previousMap = (material as Material & { map?: Texture | null }).map;
     (material as Material & { map: Texture }).map = map;
-    material.needsUpdate = true;
+    if (!previousMap) material.needsUpdate = true;
     material.userData.worldSmashLevel = level;
     patch.level = level;
     for (const face of patch.faces) {
@@ -1646,7 +1700,14 @@ export class WorldDestruction {
     // replacement must not resurrect geometry captured during preparation.
     const liveGeometry =
       spec.mode !== "decal" && data.geometry === mesh.geometry;
-    if (liveGeometry) this.rewrite(mesh, data);
+    if (liveGeometry) {
+      // Preparation already published the clipped topology and material slots.
+      // A tier changes collision metadata and the material's map, not vertices
+      // or native edge flags; retain the VBOs and prepared MODEL face order.
+      const modes = data.geometry.userData.worldSmashFaceModes as string[];
+      for (let index = 0; index < data.faces.length; index++)
+        modes[index] = data.faces[index].collisionMode;
+    }
     this.record(
       {
         actor: mesh,

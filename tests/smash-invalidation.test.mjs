@@ -179,7 +179,11 @@ test("equal and lower pending tiers retain first context; higher tiers defer dir
   assert.equal(f.flush(), 1);
   assert.equal(f.runtime.geometryRevision, 2);
   assert.deepEqual(f.runtime.drainCollisionChanges(), [f.mesh]);
-  assert.notEqual(f.mesh.geometry, geometry);
+  assert.equal(
+    f.mesh.geometry,
+    geometry,
+    "tier flush retains the prepared VBOs",
+  );
   assert.equal(f.changes.at(-1).collisionMode, "passthrough");
   assert.equal(f.changes.at(-1).geometryChanged, true);
   assert.equal(f.draws(), 1);
@@ -358,4 +362,22 @@ test("wheel callers synchronize first preparation while unchanged wheel requests
   assert.equal(f.changes[1].geometryChanged, false);
   assert.equal(f.changes[1].requiresRebuild, true);
   assert.equal(sim.smashQueue.count, 0);
+});
+
+test("decal overlays do not rebuild static owner order during a later tile invalidation", () => {
+  const f = fixture("decal");
+  const world = new WorldCollision(f.root);
+  f.hit(1);
+  assert.equal(f.mesh.children.length, 1);
+  // The target actor may still be invalidated by an unrelated geometry event.
+  // It must not enumerate the rest of the world because of its visual decal.
+  f.root.traverse = () =>
+    assert.fail("decal must not rebuild scene mesh order");
+  world.invalidateActors([f.mesh]);
+  const faces = world.querySurfaces(
+    new Vector3(-1, -1, -1),
+    new Vector3(3, 3, 1),
+  );
+  assert.equal(faces.length, 2);
+  assert.ok(faces.every((face) => face.actor === f.mesh));
 });

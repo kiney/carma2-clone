@@ -18,6 +18,7 @@ import { captureWorldSource } from "../src/world-source.ts";
 import { createAssetStore } from "../server/assets.mjs";
 import { parseAct, parseDat, parseMat, decodeText } from "../src/formats.ts";
 import { createModelGeometry } from "../src/render-geometry.ts";
+import { createNativeRenderMaterial } from "../src/native-material-render.ts";
 import { parseTrackSmashables } from "../src/world-smash.ts";
 
 const connotations = () => ({
@@ -321,6 +322,159 @@ test("texture damage is local to one native UV tile and does not mutate a shared
     ).changed,
     false,
   );
+});
+
+test("tile preparation rewrites once and tiers retain bounded reusable maps without reuploading geometry", () => {
+  const { root, mesh, mat } = rootMesh();
+  const originalMap = mat.map;
+  const runtime = new WorldDestruction(root, [textureSpec()], {
+    textures: textures(),
+    random: () => 0,
+  });
+  const rewrite = runtime.rewrite.bind(runtime);
+  let rewrites = 0;
+  runtime.rewrite = (...args) => {
+    rewrites++;
+    return rewrite(...args);
+  };
+  const first = runtime.handleContact(contact(mesh, 1));
+  assert.equal(rewrites, 1);
+  const geometry = mesh.geometry;
+  const position = geometry.getAttribute("position");
+  const flags = geometry.userData.sourceFaceFlags.slice();
+  const sourceFaces = geometry.userData.worldSmashSourceFaces.slice();
+  const tileMaterial = mesh.material.find((candidate) => candidate !== mat);
+  const firstMap = tileMaterial.map;
+  const version = tileMaterial.version;
+  let disposed = 0,
+    originalDisposed = 0;
+  firstMap.addEventListener("dispose", () => disposed++);
+  originalMap.addEventListener("dispose", () => originalDisposed++);
+  runtime.handleContact(
+    contact(mesh, 3, { faceIndex: first.changes[0].affectedFaceIndices[0] }),
+  );
+  assert.equal(rewrites, 1);
+  assert.equal(mesh.geometry, geometry);
+  assert.equal(mesh.geometry.getAttribute("position"), position);
+  assert.equal(position.version, 0);
+  assert.deepEqual(geometry.userData.sourceFaceFlags, flags);
+  assert.deepEqual(geometry.userData.worldSmashSourceFaces, sourceFaces);
+  assert.notEqual(tileMaterial.map, firstMap);
+  assert.equal(tileMaterial.version, version);
+  assert.equal(
+    disposed,
+    0,
+    "cached lower tier remains reusable by later tiles",
+  );
+  assert.equal(originalDisposed, 0);
+  assert.equal(runtime.ownedTextures.size, 2);
+  let finalDisposed = 0;
+  tileMaterial.map.addEventListener("dispose", () => finalDisposed++);
+  runtime.dispose();
+  assert.equal(disposed, 1);
+  assert.equal(finalDisposed, 1);
+});
+
+test("damage maps share uploads by source and native sampling while runtime lifetimes stay independent", () => {
+  const maps = textures();
+  const source = maps.get("crack");
+  source.matrixAutoUpdate = false;
+  source.matrix.setUvTransform(0.25, 0.5, 2, 3, 0, 0, 0);
+  let clones = 0;
+  const clone = source.clone.bind(source);
+  source.clone = () => {
+    clones++;
+    return clone();
+  };
+  const nativeMaterial = (flags) =>
+    createNativeRenderMaterial(
+      {
+        name: "GLASS",
+        texture: "INTACT",
+        rgba: [255, 255, 255, 255],
+        ambient: 1,
+        diffuse: 0,
+        specular: 0,
+        power: 20,
+        flags,
+        uvTransform: [2, 0, 0, 3, 0.25, 0.5],
+      },
+      new Texture(),
+    );
+  const fixture = () => {
+    const root = new Group();
+    const runtime = new WorldDestruction(root, [textureSpec()], {
+      textures: maps,
+      random: () => 0,
+    });
+    const smash = (mat, impulse = 1) => {
+      const mesh = new Mesh(quad(), mat);
+      root.add(mesh);
+      const first = runtime.handleContact(contact(mesh, impulse));
+      return {
+        mesh,
+        index: first.changes[0].affectedFaceIndices[0],
+        map: mesh.material.find((candidate) => candidate !== mat).map,
+      };
+    };
+    return { runtime, smash };
+  };
+  const a = fixture();
+  const nearest = a.smash(nativeMaterial(1));
+  const version = nearest.map.version;
+  const shared = a.smash(nativeMaterial(1));
+  assert.equal(shared.map, nearest.map);
+  assert.equal(
+    nearest.map.version,
+    version,
+    "cache hit does not request another upload",
+  );
+  assert.equal(clones, 1);
+  assert.deepEqual(nearest.map.matrix.elements, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  assert.equal(nearest.map.matrixAutoUpdate, false);
+  assert.notDeepEqual(source.matrix.elements, nearest.map.matrix.elements);
+  const linear = a.smash(nativeMaterial(0x70001));
+  assert.notEqual(linear.map, nearest.map);
+  assert.notEqual(linear.map.minFilter, nearest.map.minFilter);
+  assert.notEqual(linear.map.magFilter, nearest.map.magFilter);
+  assert.equal(linear.map.generateMipmaps, true);
+  assert.equal(nearest.map.generateMipmaps, false);
+  assert.equal(a.smash(nativeMaterial(0x70001)).map, linear.map);
+  assert.equal(clones, 2);
+  a.runtime.handleContact(
+    contact(nearest.mesh, 3, { faceIndex: nearest.index }),
+  );
+  assert.equal(
+    shared.map,
+    nearest.map,
+    "another tile's upgrade retains this tile's cached map",
+  );
+  assert.equal(a.smash(nativeMaterial(1)).map, nearest.map);
+  assert.equal(
+    clones,
+    2,
+    "returning to a previously used source/sampler reuses its upload",
+  );
+  source.needsUpdate = true;
+  assert.equal(a.smash(nativeMaterial(1)).map, nearest.map);
+  assert.equal(nearest.map.version, version + 1);
+  assert.equal(clones, 2, "pixel updates reuse the owned sampler variant");
+  const b = fixture();
+  const independent = b.smash(nativeMaterial(1));
+  assert.notEqual(independent.map, nearest.map);
+  let aDisposed = 0,
+    bDisposed = 0,
+    sourceDisposed = 0;
+  nearest.map.addEventListener("dispose", () => aDisposed++);
+  independent.map.addEventListener("dispose", () => bDisposed++);
+  source.addEventListener("dispose", () => sourceDisposed++);
+  a.runtime.dispose();
+  assert.equal(aDisposed, 1);
+  assert.equal(bDisposed, 0);
+  assert.equal(sourceDisposed, 0);
+  b.runtime.dispose();
+  assert.equal(bDisposed, 1);
+  assert.equal(sourceDisposed, 0);
 });
 
 test("material-only UV-tile smashes retain the same rendered and source collision actor through batching", () => {

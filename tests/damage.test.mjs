@@ -156,7 +156,14 @@ test("first held repair reaches compressed visual targets without changing prist
     vertexOriginal,
   );
   assert.equal(result.cost, 240);
+  const materialVersion = object.material.version;
   assert.equal(system.repairStep(40, 20).bodyworkRepair, 0);
+  assert.equal(system.repairStep(40, 20).bodyworkRepair, 0);
+  assert.equal(
+    object.material.version,
+    materialVersion,
+    "unchanged clean repair retains its shader program",
+  );
 });
 
 test("WAM parser reads crush regions, softness, flap hinges, poly samples and smash thresholds", () => {
@@ -800,7 +807,18 @@ test("ordinary attached flap buckles and opens before tearing, then repair resto
   await system.init();
   const runtime = system.runtimeParts[0];
   const pristine = Array.from(object.geometry.attributes.position.array);
+  const refresh = system.refreshGeometry.bind(system);
+  let geometryRefreshes = 0;
+  system.refreshGeometry = (...args) => {
+    geometryRefreshes++;
+    return refresh(...args);
+  };
   apply(system, new Vector3(0.1, 0, 0.2), 0.08, 10000, new Vector3(0, 0, -1));
+  assert.equal(
+    geometryRefreshes,
+    1,
+    "crush and plastic flap share one normal refresh",
+  );
   assert.equal(runtime.flap.active, true);
   assert.equal(runtime.flap.buckled, true);
   assert.equal(

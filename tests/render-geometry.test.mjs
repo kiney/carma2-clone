@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { access } from "node:fs/promises";
-import { Mesh, DoubleSide, FrontSide } from "three";
+import { Mesh, DoubleSide, FrontSide, Vector3 } from "three";
 import { Assets } from "../src/content.ts";
 import { createAssetStore } from "../server/assets.mjs";
 import {
@@ -111,6 +111,66 @@ test("zero smoothing masks use the original all-smooth default and update from l
     Math.SQRT1_2,
     Math.SQRT1_2,
   ]);
+});
+
+test("live numeric smoothing exactly matches XYZ adjacency through seam separation and reunion", () => {
+  const source = model([
+    face([0, 1, 2], 0),
+    face([0, 3, 1], 3),
+    face([0, 2, 4], 4),
+    face([0, 0, 0], 1), // repeated degenerate corners retain adjacency multiplicity
+  ]);
+  const geometry = createModelGeometry(source);
+  const position = geometry.getAttribute("position");
+  const original = position.array.slice();
+  const reference = () => {
+    const normals = source.faces.map((_, faceIndex) => {
+      const a = new Vector3().fromBufferAttribute(position, faceIndex * 3);
+      const b = new Vector3().fromBufferAttribute(position, faceIndex * 3 + 1);
+      const c = new Vector3().fromBufferAttribute(position, faceIndex * 3 + 2);
+      return b.sub(a).cross(c.sub(a)).normalize();
+    });
+    const expected = new Float32Array(position.array.length);
+    for (let corner = 0; corner < position.count; corner++) {
+      const faceIndex = Math.floor(corner / 3);
+      const mask = source.faces[faceIndex].smoothing || 0xffff;
+      const sum = new Vector3();
+      for (let other = 0; other < position.count; other++) {
+        if (
+          position.getX(corner) !== position.getX(other) ||
+          position.getY(corner) !== position.getY(other) ||
+          position.getZ(corner) !== position.getZ(other)
+        )
+          continue;
+        const neighbor = Math.floor(other / 3);
+        if (
+          neighbor === faceIndex ||
+          mask & (source.faces[neighbor].smoothing || 0xffff)
+        )
+          sum.add(normals[neighbor]);
+      }
+      if (sum.lengthSq() > 0) sum.normalize();
+      expected.set(sum.toArray(), corner * 3);
+    }
+    return expected;
+  };
+  for (let frame = 0; frame < 20; frame++) {
+    position.array.set(original);
+    for (let corner = 0; corner < position.count; corner++) {
+      // Some source duplicates remain welded; others split independently and
+      // rejoin on the next frame, which invalidates immutable source adjacency.
+      if (frame % 3 && corner % 2)
+        position.setXYZ(
+          corner,
+          position.getX(corner) + frame * 0.013,
+          position.getY(corner) - frame * 0.017,
+          position.getZ(corner) + frame * 0.007,
+        );
+    }
+    const expected = reference();
+    updateModelNormals(geometry);
+    assert.deepEqual(geometry.getAttribute("normal").array, expected);
+  }
 });
 
 test("scene materials render both always-visible and two-sided faces without culling", async () => {

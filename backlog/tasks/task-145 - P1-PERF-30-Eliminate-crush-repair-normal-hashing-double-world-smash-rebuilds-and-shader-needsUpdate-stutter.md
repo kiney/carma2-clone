@@ -3,9 +3,10 @@ id: TASK-145
 title: >-
   [P1] PERF-30: Eliminate crush/repair normal-hashing, double world-smash
   rebuilds, and shader needsUpdate stutter
-status: next
+status: done
 assignee: []
 created_date: '2026-12-06 23:45'
+updated_date: '2026-12-07 00:21'
 labels:
   - PERF-30
   - priority-1
@@ -58,10 +59,10 @@ Scope and constraints:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 updateModelNormals computes identical smooth normals without string-keyed Maps or per-face Vector3 clones; applyModelCrush no longer runs updateModelNormals twice on the same mesh; finishPrincipalModelRepair does not set material.needsUpdate unconditionally every tick.
-- [ ] #2 World smash runs rewrite() at most once per tile transition, avoids leaking un-disposed Textures on tier upgrades, avoids O(F^2) findIndex in syncNativeGeometry, and decal overlays do not trigger full sourceRoot.traverse() in WorldCollision.invalidateActors.
-- [ ] #3 Explosion and Smoke systems pre-bind a texture map (no null->Texture shader compile mid-play), pool/reuse materials without per-sprite Map rebuilds, and do not set material.needsUpdate = true on routine texture-frame swaps.
-- [ ] #4 Existing render-geometry, damage, world-destruction, smash-invalidation, explosion, and smoke tests, plus new regression tests, full npm test, and npm run build pass.
+- [x] #1 updateModelNormals computes identical smooth normals without string-keyed Maps or per-face Vector3 clones; applyModelCrush no longer runs updateModelNormals twice on the same mesh; finishPrincipalModelRepair does not set material.needsUpdate unconditionally every tick.
+- [x] #2 World smash runs rewrite() at most once per tile transition, avoids leaking un-disposed Textures on tier upgrades, avoids O(F^2) findIndex in syncNativeGeometry, and decal overlays do not trigger full sourceRoot.traverse() in WorldCollision.invalidateActors.
+- [x] #3 Explosion and Smoke systems pre-bind a texture map (no null->Texture shader compile mid-play), pool/reuse materials without per-sprite Map rebuilds, and do not set material.needsUpdate = true on routine texture-frame swaps.
+- [x] #4 Existing render-geometry, damage, world-destruction, smash-invalidation, explosion, and smoke tests, plus new regression tests, full npm test, and npm run build pass.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -83,3 +84,9 @@ Scope and constraints:
    - Remove material.needsUpdate = true when merely swapping material.map from one Texture to another Texture (Three.js rebinds the uniform without recompiling/revalidating the material).
 4. Run tests/render-geometry.test.mjs, tests/damage.test.mjs, tests/world-destruction.test.mjs, tests/smash-invalidation.test.mjs, tests/explosion.test.mjs, tests/smoke.test.mjs, npm test, and npm run build.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Reused exact live-XYZ smoothing storage across crush and repair. Published a single topology per new world tile and updated tier metadata in place. Shared damage maps by source and sampler, retained collision face order, and excluded decals from static hierarchy invalidation. Precompiled mapped smoke/explosion shaders during race load and pooled sprites. All 23 Stock Eagle3 DAT meshes matched original Float32 normals. Full suite passed (3807 passed, one skipped), build passed, and texture lifecycle tests passed after the final pixel refresh adjustment. Chromium verified a W-driven WAM crash and animated repair, plus four Stock/Advanced world-effect cases without console, request or WebGL errors.
+<!-- SECTION:NOTES:END -->

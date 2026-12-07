@@ -1466,6 +1466,7 @@ export class DamageSystem {
   private writePartVertices(
     runtime: DamageRuntimePart,
     points: Vector3[],
+    refresh = true,
   ): void {
     const data = this.meshes.find((entry) => entry.runtime === runtime);
     if (!data) return;
@@ -1482,7 +1483,7 @@ export class DamageSystem {
       if (inverse) point.applyMatrix4(inverse);
       position.setXYZ(i, point.x, point.y, point.z);
     }
-    this.refreshGeometry(data);
+    if (refresh) this.refreshGeometry(data);
   }
 
   private updateFlapTransform(
@@ -2249,10 +2250,8 @@ export class DamageSystem {
           force,
           softness: runtime.part.softnessFactor,
         });
-        if (result.movedVertices) {
-          this.refreshGeometry(data);
-          changed = true;
-        }
+        let geometryChanged = result.movedVertices > 0;
+        if (geometryChanged) changed = true;
         if (detail === 0) {
           influence = result.maxInfluence;
           runtime.strongestVertex =
@@ -2282,7 +2281,8 @@ export class DamageSystem {
                 this.structuralSettings.inverseBucklePercent,
             });
             if (plastic.movedVertices) {
-              this.writePartVertices(runtime, points);
+              this.writePartVertices(runtime, points, false);
+              geometryChanged = true;
               changed = true;
             }
             if (plastic.activated) {
@@ -2295,6 +2295,7 @@ export class DamageSystem {
             if (plastic.angleChanged) this.updateFlapTransform(runtime, points);
           }
         }
+        if (geometryChanged) this.refreshGeometry(data);
         // LinkSmashies stores one bounded principal-model centroid per authored
         // smash, independent of the number of matching material slots or LODs.
         if (detail === 0)
@@ -2451,17 +2452,25 @@ export class DamageSystem {
     reduced.divideScalar(ratio);
     const tuples = contacts.map(vectorTuple);
     let changed = false;
+    const values = new Float64Array(3);
+    const vertexRegions = new Uint16Array(1);
+    const crushDirection = vectorTuple(reduced);
     for (const shape of this.shapes)
       for (let i = 0; i < shape.vertices.length; i++) {
         const point = shape.vertices[i];
-        const values = new Float64Array(point.toArray());
-        const before = point.clone();
+        const beforeX = point.x,
+          beforeY = point.y,
+          beforeZ = point.z;
+        values[0] = beforeX;
+        values[1] = beforeY;
+        values[2] = beforeZ;
+        vertexRegions[0] = shape.regions[i];
         crushModel({
           positions: values,
-          vertexRegions: Uint16Array.of(shape.regions[i]),
+          vertexRegions,
           limits: this.physicsLimits,
           contacts: tuples,
-          direction: vectorTuple(reduced),
+          direction: crushDirection,
           force: Math.min(force, 0.5) * ratio,
           softness: shape.softness[i],
         });
@@ -2476,7 +2485,8 @@ export class DamageSystem {
             value < min ? min : value > max ? max : value,
           );
         }
-        if (!point.equals(before)) changed = true;
+        if (point.x !== beforeX || point.y !== beforeY || point.z !== beforeZ)
+          changed = true;
       }
     // Spam's native root callback sets7 after visiting the vertices, even when
     // packed stop planes prevent all movement. Preserve ordinary admission.
@@ -2556,8 +2566,9 @@ export class DamageSystem {
         changed ||= saved.level !== 0 || saved.material.map !== saved.map;
         if (saved.material.map && saved.material.map !== saved.map)
           saved.material.map.dispose();
+        const mapPresenceChanged = !!saved.material.map !== !!saved.map;
         saved.material.map = saved.map;
-        saved.material.needsUpdate = true;
+        if (mapPresenceChanged) saved.material.needsUpdate = true;
         saved.level = 0;
       }
     return changed;

@@ -1755,6 +1755,8 @@ async function loadRace() {
       new Map([...world.textures, ...assets.textures]),
       { random: sharedNativeRandom.random },
     );
+    renderer.compile(smoke.group, camera, scene);
+    renderer.compile(explosions.shaderSample, camera, scene);
     if (mineModel) disposeGroup(mineModel);
     mineModel = loadedMine.group;
     carAnimation?.dispose();

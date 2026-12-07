@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { createEmptyEffectTexture } from "./effect-texture";
 import { prepareNativeComponentColumn } from "./component-smoke";
 import type { Assets } from "./content";
 import { NativeRandom, sharedNativeRandom } from "./native-random";
@@ -220,6 +221,7 @@ export class SmokeSystem {
     0.5,
     0,
   );
+  private readonly emptyMap = createEmptyEffectTexture();
   private readonly textures = new Map<string, THREE.Texture>();
   private readonly glowGeometry = new THREE.BufferGeometry()
     .setAttribute(
@@ -263,6 +265,7 @@ export class SmokeSystem {
       group.visible = false;
       const flames: Flame[] = Array.from({ length: 3 }, () => {
         const material = new THREE.MeshBasicMaterial({
+          map: this.emptyMap,
           transparent: true,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -285,6 +288,7 @@ export class SmokeSystem {
       const glow = new THREE.Mesh(
         this.glowGeometry,
         new THREE.MeshBasicMaterial({
+          map: this.emptyMap,
           transparent: true,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -311,6 +315,7 @@ export class SmokeSystem {
     for (let i = 0; i < 25; i++) {
       const sprite = new THREE.Sprite(
         new THREE.SpriteMaterial({
+          map: this.emptyMap,
           transparent: true,
           depthWrite: false,
           toneMapped: false,
@@ -689,10 +694,7 @@ export class SmokeSystem {
           1,
         );
         flame.mesh.position.set(flame.x, 0, flame.z);
-        if (flame.mesh.material.map !== (texture ?? null)) {
-          flame.mesh.material.map = texture ?? null;
-          flame.mesh.material.needsUpdate = true;
-        }
+        flame.mesh.material.map = texture ?? this.emptyMap;
       }
     }
   }
@@ -869,10 +871,7 @@ export class SmokeSystem {
         (2 * puff.radius) / aspect,
         1,
       );
-      if (puff.sprite.material.map !== (texture ?? null)) {
-        puff.sprite.material.map = texture ?? null;
-        puff.sprite.material.needsUpdate = true;
-      }
+      puff.sprite.material.map = texture ?? this.emptyMap;
       if (shade !== undefined) puff.sprite.material.color.setHex(shade);
       puff.sprite.material.opacity = (puff.strength * 150) / 256;
       puff.radius = f32(
@@ -931,10 +930,7 @@ export class SmokeSystem {
       glow.scale.set(f32(0.07), f32(0.07) / aspect, 1);
       glow.material.opacity =
         (0.5 * Math.min(1, column.remaining / 4000) * 150) / 256;
-      if (glow.material.map !== (map ?? null)) {
-        glow.material.map = map ?? null;
-        glow.material.needsUpdate = true;
-      }
+      glow.material.map = map ?? this.emptyMap;
     }
     if (saved !== undefined) sharedNativeRandom.seed(saved);
   }
@@ -977,6 +973,7 @@ export class SmokeSystem {
       column.glow.material.dispose();
     }
     for (const puff of this.puffs) puff.sprite.material.dispose();
+    this.emptyMap.dispose();
     this.flameGeometry.dispose();
     this.glowGeometry.dispose();
     this.group.clear();
