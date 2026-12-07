@@ -10,6 +10,8 @@ import { DamageSystem } from "../src/damage.ts";
 import { NativeCrashRecord } from "../src/physics/crash-record.ts";
 import { NativeOpponentPlacement } from "../src/physics/opponent-placement.ts";
 import { NativePathView } from "../src/ai/path-view.ts";
+import { RenderPoses } from "../src/render-pose.ts";
+import { NATIVE_PHIL_NORMAL_CAPACITY } from "../src/physics/phil-registry.ts";
 
 function fixture(t, { checkTraction = false } = {}) {
   const world = { querySurfaces: () => [], raycast: () => null };
@@ -46,8 +48,10 @@ function fixture(t, { checkTraction = false } = {}) {
   // Retain the real per-attempt reset/cache implementation. The fixture has
   // no PHIL roster; activity and obstruction are explicit source boundaries.
   sim.isCarPhysicsActive = () => active;
+  sim.canActivateCarPhysics = () => true;
   sim.setCarPhysicsActive = (_car, value) => {
     active = value;
+    return true;
   };
   sim.wakeQuietPhysics = () => {};
   const reset = sim.rematerializePose.bind(sim);
@@ -331,7 +335,10 @@ function carWithJointedWing(t) {
       objectFriction: 0.5,
     },
     hulls: [
-      buildBoxHull(new Vector3(-0.25, 0.02, 0.15), new Vector3(-0.12, 0.16, 0.32)),
+      buildBoxHull(
+        new Vector3(-0.25, 0.02, 0.15),
+        new Vector3(-0.12, 0.16, 0.32),
+      ),
     ],
     joint: {
       type: "ball",
@@ -384,7 +391,10 @@ test("rematerializePose and setCarPhysicsActive realign attached jointed debris 
   );
   assert.ok(wing.state.velocity.distanceTo(nextVel) < 1e-6);
   assert.equal(wing.actor.visible, true);
-  assert.ok(sim.phil.getHeader(wing), "wing re-registers in PHIL on activation");
+  assert.ok(
+    sim.phil.getHeader(wing),
+    "wing re-registers in PHIL on activation",
+  );
   assert.ok(wing.actor.position.distanceTo(wing.state.position) < 1e-6);
 
   // Stepping physics must remain calm (no runaway 14,500-unit velocity explosion).
@@ -421,4 +431,351 @@ test("direct reactivation after remote motion and reset() also realign attached 
   sim.reset(car);
   assert.ok(wing.state.position.distanceTo(car.state.position) < 1e-6);
   assert.ok(wing.state.orientation.angleTo(car.state.orientation) < 1e-6);
+});
+
+// Build the initial pose from independently specified relative rotations and
+// unequal anchors, so resetting every child to its parent cannot satisfy it.
+function articulatedCar(t) {
+  const { sim, car, wing } = carWithJointedWing(t);
+  car.state.orientation.setFromAxisAngle(
+    new Vector3(1, 2, -1).normalize(),
+    0.63,
+  );
+  const wingRotation = new Quaternion().setFromAxisAngle(
+    new Vector3(0.3, -0.5, 1).normalize(),
+    (138 * Math.PI) / 180,
+  );
+  wing.joint.childAnchor.set(0.08, -0.12, 0.19);
+  const tip = {
+    ...wing,
+    actor: new Group(),
+    state: {
+      position: new Vector3(),
+      orientation: new Quaternion(),
+      velocity: new Vector3(),
+      angularVelocity: new Vector3(),
+    },
+    joint: {
+      type: "ball",
+      parent: wing,
+      child: null,
+      parentAnchor: new Vector3(-0.16, 0.09, 0.27),
+      childAnchor: new Vector3(0.04, -0.08, -0.13),
+      planeLimits: [],
+    },
+  };
+  tip.actor.name = "NESTED_WING_TIP";
+  wing.actor.parent.add(tip.actor);
+  tip.joint.child = tip;
+  const tipRotation = new Quaternion().setFromAxisAngle(
+    new Vector3(-1, 0.2, 0.7).normalize(),
+    -0.82,
+  );
+  const links = [
+    [wing, wingRotation],
+    [tip, tipRotation],
+  ];
+  for (const [body, relative] of links) {
+    const parent = body.joint.parent;
+    body.state.orientation.copy(parent.state.orientation).multiply(relative);
+    body.state.position
+      .copy(body.joint.parentAnchor)
+      .applyQuaternion(parent.state.orientation)
+      .add(parent.state.position)
+      .sub(
+        body.joint.childAnchor.clone().applyQuaternion(body.state.orientation),
+      );
+    body.actor.position.copy(body.state.position);
+    body.actor.quaternion.copy(body.state.orientation);
+  }
+  sim.debris.push(tip);
+  assert.equal(sim.phil.addActiveImmediate(tip), 0);
+  sim.sync(car);
+  return { sim, car, wing, tip, links };
+}
+
+function assertArticulation(links) {
+  for (const [body, relative] of links) {
+    const parent = body.joint.parent;
+    const actual = parent.state.orientation
+      .clone()
+      .invert()
+      .multiply(body.state.orientation);
+    assert.ok(
+      actual.angleTo(relative) < 1e-6,
+      `${body.actor.name} preserves its damaged relative joint orientation`,
+    );
+    const parentAnchor = body.joint.parentAnchor
+      .clone()
+      .applyQuaternion(parent.state.orientation)
+      .add(parent.state.position);
+    const childAnchor = body.joint.childAnchor
+      .clone()
+      .applyQuaternion(body.state.orientation)
+      .add(body.state.position);
+    assert.ok(
+      parentAnchor.distanceTo(childAnchor) < 1e-6,
+      `${body.actor.name} anchors coincide after moving the hierarchy`,
+    );
+    assert.ok(
+      body.actor
+        .getWorldQuaternion(new Quaternion())
+        .angleTo(body.state.orientation) < 1e-6,
+    );
+    assert.ok(
+      body.actor
+        .getWorldPosition(new Vector3())
+        .distanceTo(body.state.position) < 1e-6,
+    );
+  }
+}
+
+function freeDebris(sim, source) {
+  const body = {
+    ...source,
+    actor: new Group(),
+    joint: undefined,
+    state: {
+      position: new Vector3(16, 12, 9),
+      orientation: new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), 0.4),
+      velocity: new Vector3(3, 2, 1),
+      angularVelocity: new Vector3(0.2, 0.3, 0.4),
+    },
+  };
+  source.actor.parent.add(body.actor);
+  sim.debris.push(body);
+  assert.equal(sim.phil.addActiveImmediate(body), 0);
+  return body;
+}
+
+function snapshotBody(body) {
+  return {
+    position: body.state.position.toArray(),
+    orientation: body.state.orientation.toArray(),
+    velocity: body.state.velocity.toArray(),
+    angularVelocity: body.state.angularVelocity.toArray(),
+    visible: body.actor.visible,
+  };
+}
+
+test("remote activation preserves a 138-degree wing and nested joint rotations without moving free debris", (t) => {
+  const { sim, car, wing, links } = articulatedCar(t);
+  const free = freeDebris(sim, wing);
+  const freeBefore = snapshotBody(free);
+  const freeHeader = sim.phil.getHeader(free);
+  const renderPoses = new RenderPoses();
+  renderPoses.capture([car, ...links.map(([body]) => body)]);
+  assert.equal(sim.setCarPhysicsActive(car, false), true);
+  car.state.position.set(120, 4, -80);
+  car.state.orientation.setFromAxisAngle(
+    new Vector3(-1, 3, 2).normalize(),
+    -1.2,
+  );
+  car.state.velocity.set(2, 0, -1);
+  assert.equal(sim.setCarPhysicsActive(car, true), true);
+  assertArticulation(links);
+  for (const [body] of links) {
+    const renderedPosition = new Vector3();
+    const renderedOrientation = new Quaternion();
+    renderPoses.sample(body, 0.35, renderedPosition, renderedOrientation);
+    assert.ok(
+      renderedPosition.distanceTo(body.state.position) < 1e-6,
+      "a remote reactivation never interpolates attached debris across the map",
+    );
+    assert.ok(
+      renderedOrientation.angleTo(body.state.orientation) < 1e-6,
+      "rendering immediately uses the preserved joint orientation at the new pose",
+    );
+    renderPoses.apply(body, body.actor, 0.35);
+    assert.ok(
+      body.actor
+        .getWorldPosition(new Vector3())
+        .distanceTo(body.state.position) < 1e-6,
+    );
+    renderPoses.restore();
+    assert.ok(body.state.velocity.distanceTo(car.state.velocity) < 1e-6);
+    assert.equal(body.actor.visible, true);
+    assert.ok(sim.phil.getHeader(body));
+  }
+  assert.deepEqual(snapshotBody(free), freeBefore);
+  assert.equal(sim.phil.getHeader(free), freeHeader);
+});
+
+test("repeated obstructed placement attempts retain damaged nested rotations until successful retry", (t) => {
+  const { sim, car, links } = articulatedCar(t);
+  assert.equal(sim.setCarPhysicsActive(car, false), true);
+  car.state.position.set(25, 2, -20);
+  car.state.orientation.setFromAxisAngle(new Vector3(0, 1, 0), 0.9);
+  const nodes = [new Vector3(20, 2, -30), new Vector3(20, 2, 30)];
+  const sections = [
+    {
+      nodeIndices: [0, 1],
+      width: 3,
+      minSpeed: [0, 0],
+      maxSpeed: [255, 255],
+      type: 0,
+      oneWay: false,
+    },
+  ];
+  let attempts = 0;
+  sim.testCarPlacement = () => {
+    assertArticulation(links);
+    return ++attempts < 4 ? 0 : -1;
+  };
+  const placement = new NativeOpponentPlacement(
+    sim,
+    flatWorld(),
+    nodes,
+    sections,
+  );
+  assert.equal(
+    placement.onSection(
+      car,
+      NativePathView.projected(nodes, sections, [{ section: 0, direction: 1 }]),
+      0,
+      8,
+    ),
+    1,
+  );
+  assert.equal(attempts, 4);
+  assert.equal(sim.isCarPhysicsActive(car), true);
+  assert.equal(car.group.visible, true);
+  assertArticulation(links);
+});
+
+test("PHIL admission reserves the complete attached hierarchy and retries after capacity becomes available", (t) => {
+  const { sim, car, wing, links } = articulatedCar(t);
+  const free = freeDebris(sim, wing);
+  const freeBefore = snapshotBody(free);
+  const freeHeader = sim.phil.getHeader(free);
+  assert.equal(sim.setCarPhysicsActive(car, false), true);
+  // The AI dispatcher owns the car ACT's remote visibility; simulation owns
+  // attached debris visibility and must preserve this hidden admission state.
+  car.group.visible = false;
+  const fillers = [];
+  while (sim.phil.freeCount > 1) {
+    // Real registry headers, without adding irrelevant simulation bodies.
+    const filler = {
+      ...free,
+      actor: new Group(),
+      state: {
+        ...free.state,
+        velocity: new Vector3(),
+        angularVelocity: new Vector3(),
+      },
+    };
+    assert.equal(sim.phil.addActiveImmediate(filler), 0);
+    fillers.push(filler);
+  }
+  assert.equal(sim.phil.count, NATIVE_PHIL_NORMAL_CAPACITY - 1);
+  assert.equal(sim.canActivateCarPhysics(car), false);
+  assert.equal(sim.setCarPhysicsActive(car, true), false);
+  assert.equal(
+    sim.phil.freeCount,
+    1,
+    "failed admission consumes no partial headers",
+  );
+  assert.equal(sim.isCarPhysicsActive(car), false);
+  assert.equal(car.group.visible, false);
+  const activeBodies = sim.allBodies();
+  for (const body of [car, ...links.map(([body]) => body)]) {
+    assert.equal(sim.phil.getHeader(body), null);
+    assert.equal(
+      activeBodies.includes(body),
+      false,
+      "failed hierarchy is excluded from simulation",
+    );
+    assert.equal((body.actor ?? body.group).visible, false);
+  }
+  assert.deepEqual(snapshotBody(free), freeBefore);
+  assert.equal(sim.phil.getHeader(free), freeHeader);
+  assert.ok(activeBodies.includes(free), "unattached debris remains simulated");
+  const nodes = [new Vector3(0, 2, 0), new Vector3(0, 2, 20)];
+  const sections = [
+    {
+      nodeIndices: [0, 1],
+      width: 3,
+      minSpeed: [0, 0],
+      maxSpeed: [255, 255],
+      type: 0,
+      oneWay: false,
+    },
+  ];
+  let placementChecks = 0;
+  sim.testCarPlacement = () => {
+    placementChecks++;
+    return -1;
+  };
+  const placement = new NativeOpponentPlacement(
+    sim,
+    flatWorld(),
+    nodes,
+    sections,
+  );
+  const runPlacement = () =>
+    placement.onSection(
+      car,
+      NativePathView.projected(nodes, sections, [{ section: 0, direction: 1 }]),
+      0,
+      8,
+    );
+  assert.doesNotThrow(
+    runPlacement,
+    "capacity pressure is a retryable admission failure",
+  );
+  assert.equal(
+    placementChecks,
+    0,
+    "an unregistered hierarchy cannot pass placement",
+  );
+  assert.equal(sim.isCarPhysicsActive(car), false);
+  assert.equal(car.group.visible, false);
+  assert.equal(sim.phil.freeCount, 1);
+  for (const [body] of links) {
+    assert.equal(body.actor.visible, false);
+    assert.equal(sim.phil.getHeader(body), null);
+  }
+
+  sim.phil.remove(fillers.pop());
+  sim.phil.remove(fillers.pop());
+  assert.equal(sim.phil.freeCount, 3);
+  car.state.position.set(-45, 3, 72);
+  car.state.orientation.setFromAxisAngle(
+    new Vector3(1, -2, 3).normalize(),
+    1.4,
+  );
+  assert.equal(sim.canActivateCarPhysics(car), true);
+  assert.equal(runPlacement(), 1);
+  assert.equal(placementChecks, 1);
+  assert.equal(sim.phil.freeCount, 0);
+  assert.equal(sim.isCarPhysicsActive(car), true);
+  assert.equal(car.group.visible, true);
+  for (const [body] of links) {
+    assert.ok(sim.phil.getHeader(body));
+    assert.equal(body.actor.visible, true);
+    assert.ok(sim.allBodies().includes(body));
+  }
+  assertArticulation(links);
+  assert.deepEqual(snapshotBody(free), freeBefore);
+});
+
+test("a rejected child registration rolls back the car and permits the next admission", (t) => {
+  const { sim, car, wing } = carWithJointedWing(t);
+  sim.setCarPhysicsActive(car, false);
+  const register = sim.phil.addActiveImmediate.bind(sim.phil);
+  sim.phil.addActiveImmediate = (body) => {
+    if (body !== wing) return register(body);
+    assert.ok(sim.phil.getHeader(car));
+    return 1;
+  };
+  assert.equal(sim.setCarPhysicsActive(car, true), false);
+  assert.equal(sim.isCarPhysicsActive(car), false);
+  assert.equal(sim.phil.getHeader(car), null);
+  assert.equal(sim.phil.getHeader(wing), null);
+  assert.equal(wing.actor.visible, false);
+  sim.phil.addActiveImmediate = register;
+  assert.equal(sim.setCarPhysicsActive(car, true), true);
+  assert.ok(sim.phil.getHeader(car));
+  assert.ok(sim.phil.getHeader(wing));
+  assert.equal(wing.actor.visible, true);
 });

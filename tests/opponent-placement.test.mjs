@@ -61,9 +61,11 @@ test("native rematerialization binds metric rays through Float32 model scale and
   };
   const simulation = {
     isCarPhysicsActive: () => physical,
+    canActivateCarPhysics: () => true,
     setCarPhysicsActive: (_car, value) => {
       physical = value;
       events.push(["physical", value]);
+      return true;
     },
     rematerializePose: (_car, p, q, v) => {
       car.state.position.copy(p);

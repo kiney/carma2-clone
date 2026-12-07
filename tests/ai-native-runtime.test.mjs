@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Vector3, Quaternion, Group } from "three";
 import { NativeOpponentFleet } from "../src/ai/runtime.ts";
+import { DistantOpponentPresentation } from "../src/visual-distance.ts";
 
 const nodes = Array.from(
   { length: 12 },
@@ -145,7 +146,10 @@ test("native repair runs before objective selection on eligible cheaty frames an
 });
 
 test("stolen knackered rival levitates visibly with physical activity disabled and finishes above200", () => {
-  const { fleet, rival, inactive } = fixture({ isStolen: () => true });
+  const { fleet, rival, inactive } = fixture({
+    isStolen: () => true,
+    canActivatePhysics: () => false,
+  });
   rival.knackered = true;
   fleet.update(100, 16, 1, false);
   assert.equal(fleet.snapshot.rivals[0].objective.objective, "levitate");
@@ -288,4 +292,142 @@ test("reserved initialization validates before partial fleet registration", () =
     0,
     "zero is valid reserved data, not a signal to draw again",
   );
+});
+
+test("capacity deferral hides cached cheaty poses and re-evaluates distance mode before retry", () => {
+  const presentation = new DistantOpponentPresentation();
+  let capacity = false;
+  let attempts = 0;
+  const f = fixture({
+    canActivatePhysics: () => capacity,
+    setPhysicsActive(body, active) {
+      presentation.invalidate(body);
+      if (active) f.inactive.delete(body);
+      else f.inactive.add(body);
+      body.group.visible = active;
+    },
+    onCheatyPose: (body) => presentation.publish(body),
+    onPhysicsDeferred: (body) => presentation.invalidate(body),
+    rematerialize(body) {
+      attempts++;
+      assert.equal(capacity, true);
+      f.inactive.delete(body);
+      body.group.visible = true;
+      return 1;
+    },
+  });
+  f.fleet.update(100, 16, 1, false);
+  f.player.state.position.x = 500;
+  f.fleet.update(5000, 16, 1, false);
+  f.fleet.update(5016, 16, 1, false);
+  assert.equal(presentation.apply([f.rival], f.rival.state.position, 100), 1);
+  presentation.restore();
+  const pose = f.rival.state.position.clone();
+  const velocity = f.rival.state.velocity.clone();
+  const cursor = f.fleet.snapshot.rivals[0].follow.sectionSlot;
+  f.player.state.position.copy(pose);
+  for (const now of [5032, 5048]) {
+    f.fleet.update(now, 16, 1, false);
+    assert.deepEqual(f.rival.state.position, pose);
+    assert.deepEqual(f.rival.state.velocity, velocity);
+    assert.equal(f.fleet.snapshot.rivals[0].follow.sectionSlot, cursor);
+    assert.equal(attempts, 0);
+    assert.equal(f.rival.group.visible, false);
+    assert.equal(presentation.apply([f.rival], pose, 100), 0);
+    assert.deepEqual(
+      [
+        f.rival.state.accForce,
+        f.rival.state.brakeForce,
+        f.rival.state.curvature,
+      ],
+      [0, 0, 0],
+    );
+    assert.deepEqual(f.rival.input, {
+      throttle: 0,
+      steer: 0,
+      brake: 0,
+      handbrake: false,
+    });
+  }
+  f.player.state.position.x += 500;
+  f.fleet.update(8050, 16, 1, false);
+  assert.ok(f.rival.state.position.distanceTo(pose) > 0);
+  assert.equal(presentation.apply([f.rival], f.rival.state.position, 100), 1);
+  presentation.restore();
+  capacity = true;
+  f.fleet.update(8066, 16, 1, false);
+  assert.equal(
+    attempts,
+    0,
+    "free capacity does not replay a stale nearby request",
+  );
+  f.player.state.position.copy(f.rival.state.position);
+  f.fleet.update(8082, 16, 1, false);
+  assert.equal(attempts, 1);
+  assert.equal(f.fleet.snapshot.rivals[0].physical, true);
+});
+
+for (const thaw of [false, true])
+  test(`frozen nearest placement deferred by capacity ${thaw ? "thaws into current distance mode" : "retries after capacity frees"}`, () => {
+    let capacity = false;
+    let attempts = 0;
+    const f = fixture({
+      canActivatePhysics: () => capacity,
+      rematerializeNearest(body) {
+        attempts++;
+        if (!capacity) return 0;
+        f.inactive.delete(body);
+        body.group.visible = true;
+        return 1;
+      },
+    });
+    f.fleet.update(100, 16, 1, false);
+    f.player.state.position.x = 500;
+    f.fleet.update(5000, 16, 1, false);
+    f.fleet.update(5016, 16, 0, false);
+    assert.equal(f.fleet.snapshot.rivals[0].objective.objective, "frozen");
+    assert.equal(attempts, 1);
+    assert.equal(f.rival.group.visible, false);
+    assert.deepEqual(
+      [f.rival.state.accForce, f.rival.state.brakeForce],
+      [0, 0],
+    );
+    f.fleet.update(5032, 16, 0, false);
+    assert.equal(attempts, 1);
+    if (thaw) {
+      f.fleet.update(5048, 16, 1, false);
+      assert.notEqual(f.fleet.snapshot.rivals[0].objective.objective, "frozen");
+      assert.equal(f.fleet.snapshot.rivals[0].physical, false);
+      assert.equal(attempts, 1);
+    } else {
+      capacity = true;
+      f.fleet.update(5048, 16, 0, false);
+      assert.equal(attempts, 2);
+      assert.equal(f.fleet.snapshot.rivals[0].physical, true);
+      assert.equal(f.rival.state.brakeForce, 15000);
+    }
+  });
+
+test("deferred FOLLOW START retains its incoming velocity for nearest-placement speed", () => {
+  let capacity = false;
+  const speeds = [];
+  const f = fixture({
+    canActivatePhysics: () => capacity,
+    rematerializeNearest(body, speed) {
+      speeds.push(speed);
+      f.inactive.delete(body);
+      body.group.visible = true;
+      return 1;
+    },
+  });
+  f.inactive.add(f.rival);
+  f.rival.state.velocity.set(6, 0, 8);
+  f.fleet.update(100, 16, 1, false);
+  assert.deepEqual(speeds, []);
+  assert.deepEqual(f.rival.state.velocity.toArray(), [6, 0, 8]);
+  assert.equal(f.rival.group.visible, false);
+  capacity = true;
+  f.fleet.update(116, 16, 1, false);
+  assert.deepEqual(speeds, [10]);
+  assert.equal(f.fleet.snapshot.rivals[0].physical, true);
 });

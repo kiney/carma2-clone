@@ -3132,12 +3132,16 @@ async function loadRivals(
           return hit ? Math.fround(hit.distance / length) : 100;
         },
         isPhysicsActive: (body) => activeSimulation.isCarPhysicsActive(body),
+        canActivatePhysics: (body) =>
+          activeSimulation.canActivateCarPhysics(body),
         setPhysicsActive: (body, active) => {
           distantOpponentPresentation.invalidate(body);
-          activeSimulation.setCarPhysicsActive(body, active);
-          body.group.visible = active;
+          const accepted = activeSimulation.setCarPhysicsActive(body, active);
+          body.group.visible = active && accepted;
         },
         onCheatyPose: (body) => distantOpponentPresentation.publish(body),
+        onPhysicsDeferred: (body) =>
+          distantOpponentPresentation.invalidate(body),
         rematerialize: (body, view, slot, speed) =>
           placement.onSection(body, view, slot, speed),
         rematerializeNearest: (body, speed) => placement.nearest(body, speed),

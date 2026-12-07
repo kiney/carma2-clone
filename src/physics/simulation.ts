@@ -397,6 +397,8 @@ export interface DetachedBody extends RigidBody {
   worldRecovery: boolean;
   worldOverlapDetected: boolean;
   splitRevision?: number;
+  /** Discontinuous parent placement invalidates render interpolation. */
+  poseEpoch?: number;
   specialVolume?: BodyVolumeState;
 }
 export interface BodyContactDiagnostics
@@ -1120,6 +1122,10 @@ export class VehicleSimulation {
   mechanicsTimeSync = 1;
   private frameWindowActive = false;
   private inactiveCars = new WeakSet<SimulatedCar>();
+  private inactiveAttachedOrientations = new WeakMap<
+    SimulatedCar,
+    Map<DetachedBody, Quaternion>
+  >();
   gravityMultiplier = 1;
   flapGravity = 1.44;
   pinballFactor = 0;
@@ -1517,7 +1523,7 @@ export class VehicleSimulation {
         source.damage.damageContext.random ?? sharedNativeRandom.random,
       );
       if (!impulse) continue;
-      this.setCarPhysicsActive(target, true);
+      if (!this.setCarPhysicsActive(target, true)) continue;
       this.wakeQuietPhysics(target, true);
       target.state.velocity.add(impulse.deltaVelocity);
       target.state.angularVelocity.add(
@@ -1548,17 +1554,42 @@ export class VehicleSimulation {
     }
     return children;
   }
-  private alignAttachedDebris(car: SimulatedCar, velocity?: Vector3): void {
+  private attachedDebrisOrientations(
+    car: SimulatedCar,
+    attached = this.attachedDebrisOf(car),
+  ): Map<DetachedBody, Quaternion> {
+    // Inactive root poses can already have moved independently of their
+    // frozen children. Retain the articulation captured before deactivation.
+    const retained = this.inactiveAttachedOrientations.get(car);
+    if (retained) return retained;
+    return new Map(
+      attached.map((child) => [
+        child,
+        child
+          .joint!.parent.state.orientation.clone()
+          .invert()
+          .multiply(child.state.orientation)
+          .normalize(),
+      ]),
+    );
+  }
+  private alignAttachedDebris(
+    car: SimulatedCar,
+    velocity?: Vector3,
+    orientations = this.attachedDebrisOrientations(car),
+  ): void {
     for (const child of this.attachedDebrisOf(car)) {
       const parent = child.joint!.parent;
       child.state.orientation.copy(parent.state.orientation);
+      const relative = orientations.get(child);
+      if (relative) child.state.orientation.multiply(relative).normalize();
       child.state.position
         .copy(child.joint!.parentAnchor)
         .applyQuaternion(parent.state.orientation)
         .add(parent.state.position)
         .sub(
-          child.joint!.childAnchor
-            .clone()
+          child
+            .joint!.childAnchor.clone()
             .applyQuaternion(child.state.orientation),
         );
       if (velocity) child.state.velocity.copy(velocity);
@@ -1566,6 +1597,7 @@ export class VehicleSimulation {
       child.state.angularVelocity.set(0, 0, 0);
       child.state.predictedPosition = undefined;
       child.state.predictedOrientation = undefined;
+      child.poseEpoch = (child.poseEpoch ?? 0) + 1;
       child.overlapDetected = false;
       child.worldOverlapDetected = false;
       child.overlapRecovery = true;
@@ -1574,27 +1606,70 @@ export class VehicleSimulation {
       this.invalidateWorldFaceCache(child);
       this.syncActor(child);
     }
+    if (this.inactiveCars.has(car))
+      this.inactiveAttachedOrientations.set(car, orientations);
+  }
+  /** Admission is for the complete attached hierarchy, sharing the native
+   * hundred-header pool with pedestrians, scenery and other cars. */
+  canActivateCarPhysics(car: SimulatedCar): boolean {
+    return (
+      this.cars.includes(car) &&
+      [car, ...this.attachedDebrisOf(car)].filter(
+        (body) => !this.phil.getHeader(body),
+      ).length <= this.phil.freeCount
+    );
   }
   /** Collision activity subset of native TurnOpponentPhysicsOff. Call between
    * physics steps; objective/matrix placement and active-list rendering belong
    * to the AI dispatcher. Keep drivetrain and permanent damage untouched. */
-  setCarPhysicsActive(car: SimulatedCar, active: boolean): void {
+  setCarPhysicsActive(car: SimulatedCar, active: boolean): boolean {
     if (!this.cars.includes(car))
       throw new Error("Cannot change physics activity for an unregistered car");
     const attached = this.attachedDebrisOf(car);
     if (active) {
-      if (!this.phil.getHeader(car) && this.phil.addActiveImmediate(car) !== 0)
-        throw new Error("No native PHIL header available to activate car");
-      const wasInactive = this.inactiveCars.delete(car);
-      if (wasInactive && attached.length) {
-        this.alignAttachedDebris(car, car.state.velocity);
+      const missing = [car, ...attached].filter(
+        (body) => !this.phil.getHeader(body),
+      );
+      if (missing.length > this.phil.freeCount) return false;
+      const pending = missing.map((body) => ({
+        body,
+        fields: this.philFields.has(body)
+          ? { ...this.philFields.get(body)! }
+          : undefined,
+      }));
+      const rollback = () => {
+        for (const { body, fields } of [...pending].reverse()) {
+          if (this.phil.getHeader(body)) this.phil.remove(body);
+          if (fields) this.philFields.set(body, fields);
+          else this.philFields.delete(body);
+        }
+      };
+      try {
+        for (const { body } of pending)
+          if (this.phil.addActiveImmediate(body) !== 0) {
+            rollback();
+            return false;
+          }
+      } catch (error) {
+        rollback();
+        throw error;
       }
-      for (const child of attached) {
-        if (!this.phil.getHeader(child)) this.phil.addActiveImmediate(child);
-        child.actor.visible = true;
+      // Do not publish activity, pose or visibility until every header was
+      // admitted. Capacity failure leaves the frozen hierarchy retryable.
+      if (this.inactiveCars.has(car)) {
+        car.poseEpoch++;
+        this.sync(car);
+        if (attached.length) this.alignAttachedDebris(car, car.state.velocity);
       }
-      return;
+      this.inactiveCars.delete(car);
+      this.inactiveAttachedOrientations.delete(car);
+      for (const child of attached) child.actor.visible = true;
+      return true;
     }
+    this.inactiveAttachedOrientations.set(
+      car,
+      this.attachedDebrisOrientations(car, attached),
+    );
     this.hierarchyQuiet.remove(car);
     this.inactiveCars.add(car);
     this.phil.remove(car);
@@ -1633,9 +1708,9 @@ export class VehicleSimulation {
     }
     this.lastImpacts = this.lastImpacts.filter(
       (impact) =>
-        !deactivated.has(impact.a) &&
-        (!impact.b || !deactivated.has(impact.b)),
+        !deactivated.has(impact.a) && (!impact.b || !deactivated.has(impact.b)),
     );
+    return true;
   }
   addNonCar(body: NonCarBody) {
     // Authored debris is already pulled at this outlet. Ordinary level ACTs
@@ -2697,6 +2772,7 @@ export class VehicleSimulation {
     orientation: Quaternion,
     velocity: Vector3,
   ): void {
+    const attachedOrientations = this.attachedDebrisOrientations(car);
     this.wakeQuietPhysics(car, true);
     car.state.position.copy(position);
     car.state.orientation.copy(orientation);
@@ -2719,7 +2795,7 @@ export class VehicleSimulation {
     this.invalidateWorldFaceCache(car);
     this.oilWheelPrevious.delete(car);
     this.sync(car);
-    this.alignAttachedDebris(car, velocity);
+    this.alignAttachedDebris(car, velocity, attachedOrientations);
   }
   /** Installed41fe70/428fc0: source finite face preparation precedes the
    * current PHIL root/child list. Clear is-1, every obstruction is0. This query
@@ -2898,6 +2974,7 @@ export class VehicleSimulation {
       };
   }
   reset(car: SimulatedCar) {
+    const attachedOrientations = this.attachedDebrisOrientations(car);
     this.wakeQuietPhysics(car, true);
     car.poseEpoch++;
     car.overlapRecovery = true;
@@ -2911,7 +2988,7 @@ export class VehicleSimulation {
     this.invalidateWorldFaceCache(car);
     this.oilWheelPrevious.delete(car);
     this.sync(car);
-    this.alignAttachedDebris(car, car.state.velocity);
+    this.alignAttachedDebris(car, car.state.velocity, attachedOrientations);
   }
   /** Ordinary FlipUpCar: native saved poses, ceiling clearance, placement retry,
    * attached-child reorientation and drive-state reset. Damage stays persistent. */
@@ -2944,7 +3021,9 @@ export class VehicleSimulation {
       // rec2's unconditional three-iteration loop differs from this revision.
       if (sensible) break;
     }
-    this.alignAttachedDebris(car);
+    // FlipUpCar deliberately reorients attached pieces with their parent.
+    // Ordinary relocation/reset instead preserves the current articulation.
+    this.alignAttachedDebris(car, undefined, new Map());
     car.poseEpoch++;
     car.state.angularVelocity.set(0, 0, 0);
     car.state.velocity
@@ -6931,5 +7010,6 @@ export class VehicleSimulation {
     for (const body of this.phil.registeredBodies) this.phil.remove(body);
     this.nativeObjectRecords.dispose();
     this.inactiveCars = new WeakSet();
+    this.inactiveAttachedOrientations = new WeakMap();
   }
 }

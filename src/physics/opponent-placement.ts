@@ -57,8 +57,9 @@ export class NativeOpponentPlacement {
     view: NativePathView,
     slot: number,
     speed: number,
-  ): 1 {
+  ): 0 | 1 {
     if (this.simulation.isCarPhysicsActive(car)) return 1;
+    if (!this.simulation.canActivateCarPhysics(car)) return this.defer(car);
     const entry = view.route[slot];
     const section = entry && view.sections[entry.section];
     if (!section) throw new Error("Missing opponent rematerialization section");
@@ -67,15 +68,12 @@ export class NativeOpponentPlacement {
       view.nodes[section.nodeIndices[1 - entry.direction]],
       view.nodes[section.nodeIndices[entry.direction]],
     );
-    if (pose) {
-      car.state.position.copy(pose.position);
-      car.state.orientation.copy(pose.orientation);
-    }
-    return this.run(car, speed);
+    return this.run(car, speed, pose);
   }
 
-  nearest(car: SimulatedCar, speed: number): 1 {
+  nearest(car: SimulatedCar, speed: number): 0 | 1 {
     if (this.simulation.isCarPhysicsActive(car)) return 1;
+    if (!this.simulation.canActivateCarPhysics(car)) return this.defer(car);
     const nearest = findNearestPathSection(
       car.state.position,
       this.nodes,
@@ -83,13 +81,14 @@ export class NativeOpponentPlacement {
     );
     if (!nearest)
       throw new Error("Cannot rematerialize opponent without a road");
-    car.state.position.copy(nearest.intersection);
-    car.state.orientation.copy(
-      nativeActorLookUp(nearest.direction, nearest.intersection).quaternion,
-    );
+    const pose = {
+      position: nearest.intersection,
+      orientation: nativeActorLookUp(nearest.direction, nearest.intersection)
+        .quaternion,
+    };
     const finish = this.nodes[this.sections[nearest.section].nodeIndices[1]];
-    const distance = stored(finish.clone().sub(car.state.position)).length();
-    this.run(car, speed);
+    const distance = stored(finish.clone().sub(pose.position)).length();
+    if (this.run(car, speed, pose) === 0) return 0;
     // Installed nearest wrapper4a7fe4–4a8056 supplies native near-end forces.
     car.state.accForce = car.state.brakeForce = 0;
     if (distance < 5) car.state.brakeForce = f(15 * car.properties.mass);
@@ -97,8 +96,26 @@ export class NativeOpponentPlacement {
     return 1;
   }
 
-  private run(car: SimulatedCar, speed: number): 1 {
-    const pose = this.pose(car);
+  private defer(car: SimulatedCar): 0 {
+    car.group.visible = false;
+    car.state.accForce = car.state.brakeForce = car.state.curvature = 0;
+    car.input.throttle = car.input.brake = car.input.steer = 0;
+    car.input.handbrake = false;
+    return 0;
+  }
+
+  private run(
+    car: SimulatedCar,
+    speed: number,
+    projected: Pick<
+      SimulatedCar["state"],
+      "position" | "orientation"
+    > = car.state,
+  ): 0 | 1 {
+    // Capacity refusal is separate from native placement exhaustion. No native
+    // reset, ray, retry or fallback is consumed until the hierarchy can fit.
+    if (!this.simulation.setCarPhysicsActive(car, true)) return this.defer(car);
+    const pose = this.pose(projected);
     const actor = { pose, physical: false, renderStyle: 1, collisionFlags: 0 };
     const applyPose = (next: NativeActorPose, velocity: Vector3) => {
       const orientation = new Quaternion().setFromRotationMatrix(
@@ -130,7 +147,7 @@ export class NativeOpponentPlacement {
       },
       pipe: () => {}, // Replay serialization is a separate unsupported subsystem.
       rebuild: () => {
-        this.simulation.setCarPhysicsActive(car, actor.physical);
+        if (!actor.physical) this.simulation.setCarPhysicsActive(car, false);
         car.group.visible = actor.renderStyle !== 1;
       },
       clearDynamics: () => {
@@ -158,12 +175,15 @@ export class NativeOpponentPlacement {
     return runtime.run(speed);
   }
 
-  private pose(car: SimulatedCar): NativeActorPose {
+  private pose({
+    position,
+    orientation,
+  }: Pick<SimulatedCar["state"], "position" | "orientation">): NativeActorPose {
     return {
-      row0: stored(new Vector3(1, 0, 0).applyQuaternion(car.state.orientation)),
-      row1: stored(new Vector3(0, 1, 0).applyQuaternion(car.state.orientation)),
-      row2: stored(new Vector3(0, 0, 1).applyQuaternion(car.state.orientation)),
-      position: stored(car.state.position),
+      row0: stored(new Vector3(1, 0, 0).applyQuaternion(orientation)),
+      row1: stored(new Vector3(0, 1, 0).applyQuaternion(orientation)),
+      row2: stored(new Vector3(0, 0, 1).applyQuaternion(orientation)),
+      position: stored(position),
     };
   }
 }

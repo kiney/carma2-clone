@@ -185,6 +185,20 @@ The former recovery path also projected onto the nearest AI path and retained th
 
 Installed `FlipUpCar` is HW `0x4428a0`, SW `0x442980` (rec2 `0x4429b0`). Select history index1 only when four suspensions are compressed and distance² to newest≤8.301596641540527; otherwise0. Restore full rotation/translation, add world-up .28985506296157837 only with clear overhead, and consume selectedIndex+1 entries. Native sensible-placement checking permits ten escape nudges ×.07246376574039459; only failed placement retries older history, at most three attempts. rec2's unconditional three attempts differ from this revision. Restore velocity to savedRotation×(0,0,Float32(−.0002)) in model units/second; reset angular velocity, curvature, gear/RPM and wheel lengths to rideHeight. Attached pieces follow the recovered parent; damage is not repaired. Split-body welding during recovery remains the separate WLD-04 limitation. Six focused source tests cover history cadence/gates/consumption and both original cars; the real R-key browser regression restores Snow Way Out's Monster Beatle and verifies it can reverse away with four grounded wheels.
 
+For opponent rematerialization (PHY-25), the browser records each jointed
+part's rotation relative to its parent when the car leaves physics. On return
+it restores those rotations parent-first and makes the joint anchors coincide
+before collision processing or render interpolation. The car and all attached
+bodies must fit in PHIL together. If slots are unavailable, the AI can retry
+placement on a later frame. Fully detached parts retain their own motion.
+
+In a controlled Chromium run on original Junkyard, BUZZ and BULRWNG.DAT used
+the two car poses, wing pose and ball joint from capture ticks 1457 and 1836.
+The prospective 56.03-unit anchor separation closed to zero before the first
+physics step. The 138.02° relative rotation survived placement, and that step
+activated zero additional noncars. This reconstructs the joint transition.
+The capture omits state needed to reproduce the complete race and frame timings.
+
 These systems have headless integration, stock-data coverage, production Chromium regression and independent Chrome DevTools MCP checks.
 
 - Water detection/update follows `0x414930`, `0x4feeb0`, `0x4ff1a0` and `0x4ff360`; source formulas have stock tests and earlier MCP verification. Oil uses reconstructed placement, projection, tire effect and lifetime formulas; stock tests and earlier MCP checks exist.

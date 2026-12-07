@@ -21,6 +21,8 @@ const pathView = (nodes, sections = [section()]) =>
 
 function fixture({
   place = () => 0,
+  canActivate = () => true,
+  admit = () => true,
   position = new Vector3(),
   orientation = new Quaternion(),
   nodes = [new Vector3(0, 0, 0), new Vector3(0, 0, 10)],
@@ -41,14 +43,18 @@ function fixture({
       curvature: 4,
     },
     group: { visible: true },
+    input: { throttle: 1, brake: 1, steer: 1, handbrake: true },
     properties: { mass: 1200 },
     damageMarker,
   };
   const simulation = {
     isCarPhysicsActive: () => active,
+    canActivateCarPhysics: canActivate,
     setCarPhysicsActive: (_car, value) => {
+      if (value && !admit()) return false;
       active = value;
       events.push(["active", value]);
+      return true;
     },
     rematerializePose: (_car, p, q, v) => {
       car.state.position.copy(p);
@@ -272,4 +278,69 @@ test("nearest applies strict five-unit finish forces after exhausted fallback", 
       !expectedBrake,
     );
   }
+});
+
+for (const mode of ["onSection", "nearest"])
+  test(`${mode} capacity refusal leaves placement untouched and retries after space frees`, () => {
+    let capacity = false;
+    let probes = 0;
+    const f = fixture({
+      canActivate: () => capacity,
+      place: () => (++probes, -1),
+      position: new Vector3(3, 4, 5),
+    });
+    const before = f.car.state.position.clone();
+    const attempt = () =>
+      mode === "nearest"
+        ? f.placement.nearest(f.car, 4)
+        : f.placement.onSection(f.car, pathView(f.nodes), 0, 4);
+    assert.equal(attempt(), 0);
+    assert.equal(attempt(), 0);
+    assert.equal(probes, 0);
+    assert.equal(
+      f.events.length,
+      0,
+      "no activation, resets, probes or fallback",
+    );
+    assert.deepEqual(f.car.state.position, before);
+    assert.equal(f.car.group.visible, false);
+    assert.deepEqual(
+      [f.car.state.accForce, f.car.state.brakeForce, f.car.state.curvature],
+      [0, 0, 0],
+    );
+    assert.deepEqual(f.car.input, {
+      throttle: 0,
+      brake: 0,
+      steer: 0,
+      handbrake: false,
+    });
+    capacity = true;
+    assert.equal(attempt(), 1);
+    assert.equal(probes, 1);
+    assert.equal(f.active(), true);
+    assert.equal(f.car.group.visible, true);
+  });
+
+test("an admission refusal keeps the remote pose for the next nearest-road attempt", () => {
+  const position = new Vector3(3, 4, 5);
+  const orientation = new Quaternion().setFromAxisAngle(
+    new Vector3(1, 0, 0),
+    0.6,
+  );
+  let accepted = false;
+  const f = fixture({
+    position,
+    orientation,
+    admit: () => accepted,
+    place: () => -1,
+  });
+  assert.equal(f.placement.nearest(f.car, 4), 0);
+  assert.deepEqual(f.car.state.position, position);
+  assert.deepEqual(f.car.state.orientation, orientation);
+  assert.equal(f.active(), false);
+  assert.equal(f.car.group.visible, false);
+  assert.deepEqual(f.events, []);
+  accepted = true;
+  assert.equal(f.placement.nearest(f.car, 4), 1);
+  assert.equal(f.active(), true);
 });

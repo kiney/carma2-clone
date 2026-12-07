@@ -52,9 +52,13 @@ export interface NativeOpponentFleetHooks {
   random?: () => number;
   rayFraction(origin: Vector3, direction: Vector3): number;
   isPhysicsActive(body: SimulatedCar): boolean;
+  /** Capacity preflight; omitted by native-only lifecycle callers. */
+  canActivatePhysics?(body: SimulatedCar): boolean;
   setPhysicsActive(body: SimulatedCar, active: boolean): void;
   /** Presentation observer after a committed nonphysical FOLLOW pose. */
   onCheatyPose?(body: SimulatedCar): void;
+  /** Invalidate render-only poses without resetting inactive-car dynamics. */
+  onPhysicsDeferred?(body: SimulatedCar): void;
   /** Placement owns collision probes, fallback and physics-on effects. */
   rematerialize(
     body: SimulatedCar,
@@ -109,6 +113,7 @@ interface Rival {
   playerDistance: number;
   movedEver: boolean;
   initialized: boolean;
+  frozenPlacementDeferred: boolean;
 }
 
 /** Live regular-driver chain. The caller invokes UPDATE once per game frame,
@@ -266,6 +271,7 @@ export class NativeOpponentFleet {
       playerDistance: 0,
       movedEver: false,
       initialized: false,
+      frozenPlacementDeferred: false,
     });
     this.initializeRival(this.rivals.get(body.group.uuid)!, initialization);
   }
@@ -369,6 +375,29 @@ export class NativeOpponentFleet {
           this.hooks.rayFraction,
           this.random,
         );
+      const wantsCheating = nativeOpponentCheating(
+        nowMs,
+        rival.lastInViewMs,
+        this.hooks.mapView?.() ?? 0,
+        this.hooks.showOpponents?.() ?? false,
+      );
+      // Capacity pressure does not consume native admission or placement
+      // retries. Re-evaluate the distance mode every frame: a car which moves
+      // out of range may resume cheaty travel without obtaining a PHIL slot.
+      // A frozen nearest request also waits while factor is zero; thawing must
+      // remain free to choose its new native objective and distance mode.
+      if (
+        !this.hooks.isPhysicsActive(rival.body) &&
+        (!wantsCheating ||
+          (rival.frozenPlacementDeferred && this.factor === 0)) &&
+        !rival.body.knackered &&
+        rival.objective.snapshot().objective !== "freewheel" &&
+        rival.objective.snapshot().objective !== "levitate" &&
+        this.hooks.canActivatePhysics?.(rival.body) === false
+      ) {
+        this.deferPhysics(rival.body);
+        continue;
+      }
       rival.objective.process(
         {
           nowMs,
@@ -379,12 +408,7 @@ export class NativeOpponentFleet {
         },
         {
           changeCheatingMode: () => {
-            rival.cheating = nativeOpponentCheating(
-              nowMs,
-              rival.lastInViewMs,
-              this.hooks.mapView?.() ?? 0,
-              this.hooks.showOpponents?.() ?? false,
-            );
+            rival.cheating = wantsCheating;
           },
           repair: () =>
             rival.repair!.run(
@@ -608,7 +632,10 @@ export class NativeOpponentFleet {
       die: (old) => {
         if (old === "run-away") r.runAway.die();
         if (old === "pursue") r.pursuit.die();
-        if (old === "frozen") r.body.state.brakeForce = 0;
+        if (old === "frozen") {
+          r.body.state.brakeForce = 0;
+          r.frozenPlacementDeferred = false;
+        }
       },
       start: (next) => {
         const q = this.query(r);
@@ -626,11 +653,16 @@ export class NativeOpponentFleet {
         else if (next === "pursue")
           r.pursuit.start(this.nowMs, 20000 + r.follow.snapshot.sectionSlot);
         else if (next === "frozen") {
-          this.hooks.rematerializeNearest(r.body, 0);
-          r.body.state.accForce = 0;
-          r.body.state.brakeForce = Math.fround(
-            15 * Math.fround(r.body.properties.mass),
-          );
+          r.frozenPlacementDeferred =
+            this.hooks.rematerializeNearest(r.body, 0) === 0 &&
+            this.hooks.canActivatePhysics?.(r.body) === false;
+          if (r.frozenPlacementDeferred) this.deferPhysics(r.body);
+          else {
+            r.body.state.accForce = 0;
+            r.body.state.brakeForce = Math.fround(
+              15 * Math.fround(r.body.properties.mass),
+            );
+          }
         } else if (next === "freewheel") this.freewheel(r.body);
         else if (next === "levitate")
           this.applyLevitation(
@@ -704,11 +736,20 @@ export class NativeOpponentFleet {
         this.transition(r, "get-near-player");
       else if (result.kind === "objective-complete")
         r.objective.objectiveComplete();
-    } else if (objective === "frozen")
-      r.body.state.brakeForce = Math.fround(
-        15 * Math.fround(r.body.properties.mass),
-      );
-    else if (objective === "freewheel") this.freewheel(r.body);
+    } else if (objective === "frozen") {
+      if (
+        r.frozenPlacementDeferred &&
+        this.hooks.canActivatePhysics?.(r.body) !== false
+      )
+        r.frozenPlacementDeferred =
+          this.hooks.rematerializeNearest(r.body, 0) === 0;
+      if (r.frozenPlacementDeferred) {
+        this.deferPhysics(r.body);
+      } else
+        r.body.state.brakeForce = Math.fround(
+          15 * Math.fround(r.body.properties.mass),
+        );
+    } else if (objective === "freewheel") this.freewheel(r.body);
     else if (objective === "levitate")
       this.applyLevitation(
         r,
@@ -897,6 +938,14 @@ export class NativeOpponentFleet {
         body.state.curvature = value;
       },
     };
+  }
+
+  private deferPhysics(body: SimulatedCar): void {
+    // This car is already inactive. Preserve its velocity for the later native
+    // START speed calculation, and invalidate only the presentation cache.
+    this.hooks.onPhysicsDeferred?.(body);
+    body.group.visible = false;
+    this.freewheel(body);
   }
 
   private freewheel(body: SimulatedCar): void {
