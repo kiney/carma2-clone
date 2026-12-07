@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Group, Quaternion, Vector3 } from "three";
-import { VehicleSimulation } from "../src/physics/simulation.ts";
+import { Box3, Group, Matrix4, Quaternion, Vector3 } from "three";
+import {
+  createSimulatedCar,
+  VehicleSimulation,
+} from "../src/physics/simulation.ts";
+import { buildBoxHull } from "../src/physics/box-hull.ts";
+import { DamageSystem } from "../src/damage.ts";
 import { NativeCrashRecord } from "../src/physics/crash-record.ts";
 import { NativeOpponentPlacement } from "../src/physics/opponent-placement.ts";
 import { NativePathView } from "../src/ai/path-view.ts";
@@ -159,4 +164,261 @@ test("each rematerialization attempt enables traction control before sensible-pl
     f.checks.every((entry) => entry.tractionControl === true),
     "HW 0x4a8b0b stores car.traction_control=1 before every test at 0x4a8bb4",
   );
+});
+
+function flatWorld(y = 0) {
+  const floor = {
+    a: new Vector3(-200, y, -200),
+    b: new Vector3(-200, y, 200),
+    c: new Vector3(200, y, 200),
+    normal: new Vector3(0, 1, 0),
+    material: "ROAD",
+    modifier: { wallFriction: 0.4, tyreFriction: 1, rollingResistance: 0.01 },
+    faceIndex: 0,
+    enabled: true,
+  };
+  const floor2 = {
+    ...floor,
+    a: new Vector3(-200, y, -200),
+    b: new Vector3(200, y, 200),
+    c: new Vector3(200, y, -200),
+    faceIndex: 1,
+  };
+  return {
+    querySurfaces: () => [floor, floor2],
+    collectFaces: () => [floor, floor2],
+    raycast: (origin, direction, maxDistance) => {
+      if (direction.y >= -1e-6) return null;
+      const t = (y - origin.y) / direction.y;
+      if (t < 0 || t > maxDistance) return null;
+      return {
+        distance: t,
+        point: origin.clone().addScaledVector(direction, t),
+        normal: new Vector3(0, 1, 0),
+        surface: floor,
+      };
+    },
+    modifier: () => floor.modifier,
+  };
+}
+
+function syntheticCarText() {
+  return `VERSION 2
+BUZZ.TXT
+0.46
+START OF MECHANICS STUFF version 1
+0.5
+1
+1
+4
+155
+5
+normal
+none
+CAR.ACT
+none
+0,0.15,0
+0.6
+0.6,0.3,1.0
+50
+4
+0
+Front left
+FL.ACT
+-0.25,0.1,-0.35
+1
+0
+0.02
+1
+0.8
+80,81
+1.5
+0.05
+1
+Front right
+FR.ACT
+0.25,0.1,-0.35
+1
+0
+0.02
+1
+0.8
+80,81
+1.5
+0.05
+2
+Rear left
+RL.ACT
+-0.25,0.1,0.35
+0
+1
+0.02
+1
+0.8
+79,80
+1.5
+0.05
+3
+Rear right
+RR.ACT
+0.25,0.1,0.35
+0
+1
+0.02
+1
+0.8
+79,80
+1.5
+0.05
+1
+box
+-0.3,0,-0.5
+0.3,0.3,0.5
+0
+END OF MECHANICS STUFF`;
+}
+
+function carWithJointedWing(t) {
+  const scene = new Group();
+  const world = flatWorld(0);
+  const sim = new VehicleSimulation(world, scene);
+  t.after(() => sim.dispose());
+  const carGroup = new Group();
+  carGroup.name = "BUZZ";
+  scene.add(carGroup);
+  const carText = syntheticCarText();
+  const damage = new DamageSystem(null, carGroup, carText);
+  const car = createSimulatedCar(
+    carGroup,
+    carText,
+    damage,
+    new Vector3(5.293, 1.109, -11.861),
+    0,
+    false,
+  );
+  sim.add(car);
+  const wingActor = new Group();
+  wingActor.name = "BULRWNG.DAT";
+  scene.add(wingActor);
+  car.damage.runtimeParts.push({
+    actor: wingActor,
+    originalParent: carGroup,
+    originalTransform: new Matrix4(),
+    bounds: new Box3(),
+    part: { smashes: [] },
+    state: { phase: 1, queuedAt: null, type: 1 },
+  });
+  const anchor = new Vector3(-0.189, 0.085, 0.244);
+  const wing = {
+    actor: wingActor,
+    owner: car,
+    part: 0,
+    overlapRecovery: false,
+    overlapDetected: false,
+    worldRecovery: false,
+    worldOverlapDetected: false,
+    state: {
+      position: car.state.position.clone(),
+      orientation: car.state.orientation.clone(),
+      velocity: new Vector3(0.75, -0.05, -0.05),
+      angularVelocity: new Vector3(0.09, -1.32, -1.3),
+    },
+    properties: {
+      mass: 0.012,
+      inertia: new Vector3(0.0001, 0.0001, 0.0001),
+      centerOfMass: new Vector3(-0.18, 0.1, 0.2),
+      worldFriction: 0.5,
+      objectFriction: 0.5,
+    },
+    hulls: [
+      buildBoxHull(new Vector3(-0.25, 0.02, 0.15), new Vector3(-0.12, 0.16, 0.32)),
+    ],
+    joint: {
+      type: "ball",
+      parent: car,
+      child: null,
+      parentAnchor: anchor.clone(),
+      childAnchor: anchor.clone(),
+      planeLimits: [
+        {
+          childDirection: new Vector3(-0.01, 0.99995, 0),
+          parentNormal: new Vector3(-1, 0, 0),
+        },
+        {
+          childDirection: new Vector3(-0.01, 0, -0.99995),
+          parentNormal: new Vector3(-1, 0, 0),
+        },
+      ],
+    },
+  };
+  wing.joint.child = wing;
+  sim.debris.push(wing);
+  assert.equal(sim.phil.addActiveImmediate(wing), 0);
+  return { sim, car, wing };
+}
+
+test("rematerializePose and setCarPhysicsActive realign attached jointed debris across long teleports", (t) => {
+  const { sim, car, wing } = carWithJointedWing(t);
+  sim.setCarPhysicsActive(car, false);
+  assert.equal(sim.phil.getHeader(wing), null);
+  assert.equal(wing.actor.visible, false);
+  assert.equal(wing.state.velocity.length(), 0);
+
+  const nextPos = new Vector3(53.935, 1.196, 15.496);
+  const nextOri = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 1.1);
+  const nextVel = new Vector3(-1.92, 0, -0.29);
+  sim.rematerializePose(car, nextPos, nextOri, nextVel);
+  sim.setCarPhysicsActive(car, true);
+
+  const parentWorldAnchor = wing.joint.parentAnchor
+    .clone()
+    .applyQuaternion(car.state.orientation)
+    .add(car.state.position);
+  const childWorldAnchor = wing.joint.childAnchor
+    .clone()
+    .applyQuaternion(wing.state.orientation)
+    .add(wing.state.position);
+  assert.ok(
+    parentWorldAnchor.distanceTo(childWorldAnchor) < 1e-6,
+    "joint anchors must remain coincident after rematerialization",
+  );
+  assert.ok(wing.state.velocity.distanceTo(nextVel) < 1e-6);
+  assert.equal(wing.actor.visible, true);
+  assert.ok(sim.phil.getHeader(wing), "wing re-registers in PHIL on activation");
+  assert.ok(wing.actor.position.distanceTo(wing.state.position) < 1e-6);
+
+  // Stepping physics must remain calm (no runaway 14,500-unit velocity explosion).
+  for (let i = 0; i < 5; i++) sim.step();
+  assert.ok(
+    car.state.velocity.length() < 20,
+    `car velocity stayed finite/calm: ${car.state.velocity.length()}`,
+  );
+  assert.ok(
+    wing.state.velocity.length() < 20,
+    `wing velocity stayed finite/calm: ${wing.state.velocity.length()}`,
+  );
+  assert.ok(
+    wing.state.angularVelocity.length() < 50,
+    `wing omega stayed finite/calm: ${wing.state.angularVelocity.length()}`,
+  );
+});
+
+test("direct reactivation after remote motion and reset() also realign attached jointed debris", (t) => {
+  const { sim, car, wing } = carWithJointedWing(t);
+  sim.setCarPhysicsActive(car, false);
+  // Simulate cheaty remote motion without rematerializePose before direct activation.
+  car.state.position.set(120, 2, -80);
+  car.state.orientation.setFromAxisAngle(new Vector3(0, 1, 0), -0.8);
+  car.state.velocity.set(2, 0, -1);
+  sim.setCarPhysicsActive(car, true);
+  assert.ok(wing.state.position.distanceTo(car.state.position) < 1e-6);
+  assert.ok(wing.state.orientation.angleTo(car.state.orientation) < 1e-6);
+  assert.equal(wing.actor.visible, true);
+
+  // reset() uprighting the car also keeps jointed debris aligned.
+  car.state.heading = 0.5;
+  car.state.position.set(10, 1.5, 10);
+  sim.reset(car);
+  assert.ok(wing.state.position.distanceTo(car.state.position) < 1e-6);
+  assert.ok(wing.state.orientation.angleTo(car.state.orientation) < 1e-6);
 });
