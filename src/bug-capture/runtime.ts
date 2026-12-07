@@ -188,8 +188,35 @@ const JOINT_HEADER = [
 ];
 const MAX_BODIES = 2048,
   MAX_CONTACTS = 128,
-  MAX_DIRECTORY = 1024;
+  MAX_DIRECTORY = 1024,
+  MAX_KEYFRAME_REFRESH = 16;
 const MiB = 1024 * 1024;
+
+interface BodyKeyframeState {
+  generation: number;
+  recordSeq: number;
+  timeMs: number;
+  name: string;
+  kind: string;
+  owner: RigidBody | undefined;
+  shapeType: string | undefined;
+  revision: number | undefined;
+  structuralRevision: number | undefined;
+  splitRevision: number | undefined;
+  deformationRevision: number | undefined;
+  repairRevision: number | undefined;
+  hullsRef: CollisionHull[] | undefined;
+  hullCount: number;
+  hullRefs: CollisionHull[];
+  hullVertexCounts: number[];
+  hullFaceCounts: number[];
+  hullEdgeCounts: number[];
+  hullOrderCounts: number[];
+  jointRef: RigidJoint | undefined;
+  jointType: string | undefined;
+  jointParent: RigidBody | undefined;
+  jointPlaneCount: number;
+}
 
 export interface PlaytestCaptureOptions {
   maxBytes?: number;
@@ -223,8 +250,11 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
   private lastContext = -Infinity;
   private lastKeyframe = -Infinity;
   private stepStart = 0;
+  private keyframeStates = new WeakMap<object, BodyKeyframeState>();
   private scratch = new Float64Array(4096);
+  private scratchBytes = new Uint8Array(this.scratch.buffer);
   private frameScratch = new Float64Array(FRAME_COLUMNS.length);
+  private frameScratchBytes = new Uint8Array(this.frameScratch.buffer);
   private textEncoder = new TextEncoder();
   private captureCpuMs = 0;
   private calls = 0;
@@ -267,7 +297,20 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
       this.calls++;
     }
   }
-  private json(kind: number, value: unknown): void {
+  private pushJson(kind: number, value: unknown): boolean {
+    const text = JSON.stringify(value);
+    if (text.length > 2 * MiB) {
+      this.omittedDefinitions++;
+      return false;
+    }
+    const bytes = this.textEncoder.encode(text);
+    if (bytes.length > 4 * MiB) {
+      this.omittedDefinitions++;
+      return false;
+    }
+    return this.ring.push(this.timeMs, kind, bytes);
+  }
+  private json(kind: number, value: unknown): boolean {
     // Bound traversal before serialization, and never invoke engine getters or
     // toJSON methods supplied through a custom diagnostic provider.
     let nodes = 0,
@@ -315,17 +358,7 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
       if (chars > MiB) throw new RangeError("Diagnostic strings exceed budget");
     };
     visit(value, 0);
-    const text = JSON.stringify(value);
-    if (text.length > 2 * MiB) {
-      this.omittedDefinitions++;
-      return;
-    }
-    const bytes = this.textEncoder.encode(text);
-    if (bytes.length > 4 * MiB) {
-      this.omittedDefinitions++;
-      return;
-    }
-    this.ring.push(this.timeMs, kind, bytes);
+    return this.pushJson(kind, value);
   }
   private id(value?: object, kind = "object", label?: string): number {
     if (!value) return 0;
@@ -350,8 +383,11 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
     return id;
   }
   private numbers(count: number): Float64Array<ArrayBuffer> {
-    if (this.scratch.length < count) this.scratch = new Float64Array(count);
-    return this.scratch.subarray(0, count);
+    if (this.scratch.length < count) {
+      this.scratch = new Float64Array(count);
+      this.scratchBytes = new Uint8Array(this.scratch.buffer);
+    }
+    return this.scratch;
   }
   private vector(out: Float64Array, offset: number, value?: Vector): number {
     out[offset++] = value?.x ?? NaN;
@@ -380,17 +416,16 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
   ): void {
     const count = Math.min(bodies.length, MAX_BODIES);
     this.omittedBodies += bodies.length - count;
-    const out = this.numbers(STATE_HEADER.length + count * BODY_COLUMNS.length);
-    out.set([
-      this.generation,
-      this.tick,
-      phase,
-      sim.elapsed,
-      sharedNativeRandom.state,
-      cpu,
-      count,
-      bodies.length - count,
-    ]);
+    const totalValues = STATE_HEADER.length + count * BODY_COLUMNS.length;
+    const out = this.numbers(totalValues);
+    out[0] = this.generation;
+    out[1] = this.tick;
+    out[2] = phase;
+    out[3] = sim.elapsed;
+    out[4] = sharedNativeRandom.state;
+    out[5] = cpu;
+    out[6] = count;
+    out[7] = bodies.length - count;
     let p = STATE_HEADER.length;
     for (let index = 0; index < count; index++) {
       const b = bodies[index] as Body,
@@ -435,10 +470,12 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
       for (let component = 0; component < 12; component++)
         out[p++] = b.damage?.componentLevels[component] ?? NaN;
     }
-    this.ring.push(
+    this.ring.pushSlice(
       this.timeMs,
       1,
-      new Uint8Array(out.buffer, out.byteOffset, out.byteLength),
+      this.scratchBytes,
+      0,
+      totalValues * Float64Array.BYTES_PER_ELEMENT,
     );
   }
   /** Publish pause/resume immediately: a hidden tab may not receive another
@@ -470,23 +507,22 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
   ): void {
     if (!this.lastPlaying) return;
     this.safe(() => {
-      this.frameScratch.set([
-        this.generation,
-        frame.gameTimeMs,
-        frame.framePeriodMs,
-        this.frameInterval,
-        this.now() - this.frameStart,
-        Number(paused),
-        frame.fps,
-        frame.drawCalls,
-        frame.triangles,
-        frame.physicsSkippedMs,
-        camera.x,
-        camera.y,
-        camera.z,
-        sharedNativeRandom.state,
-      ]);
-      this.ring.push(this.timeMs, 2, new Uint8Array(this.frameScratch.buffer));
+      const out = this.frameScratch;
+      out[0] = this.generation;
+      out[1] = frame.gameTimeMs;
+      out[2] = frame.framePeriodMs;
+      out[3] = this.frameInterval;
+      out[4] = this.now() - this.frameStart;
+      out[5] = Number(paused);
+      out[6] = frame.fps;
+      out[7] = frame.drawCalls;
+      out[8] = frame.triangles;
+      out[9] = frame.physicsSkippedMs;
+      out[10] = camera.x;
+      out[11] = camera.y;
+      out[12] = camera.z;
+      out[13] = sharedNativeRandom.state;
+      this.ring.push(this.timeMs, 2, this.frameScratchBytes);
       if (this.timeMs - this.lastContext >= 5000) {
         for (const [id, entry] of this.directory)
           if (entry.lastSeenMs < this.timeMs - this.ring.maxAgeMs)
@@ -550,18 +586,16 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
     this.safe(() => {
       const count = Math.min(impacts.length, MAX_CONTACTS);
       this.omittedContacts += impacts.length - count;
-      const out = this.numbers(
-        CONTACT_HEADER.length + count * CONTACT_COLUMNS.length,
-      );
-      out.set([
-        this.generation,
-        this.tick,
-        sim.elapsed,
-        phase,
-        accepted === undefined ? -1 : Number(accepted),
-        count,
-        impacts.length - count,
-      ]);
+      const totalValues =
+        CONTACT_HEADER.length + count * CONTACT_COLUMNS.length;
+      const out = this.numbers(totalValues);
+      out[0] = this.generation;
+      out[1] = this.tick;
+      out[2] = sim.elapsed;
+      out[3] = phase;
+      out[4] = accepted === undefined ? -1 : Number(accepted);
+      out[5] = count;
+      out[6] = impacts.length - count;
       let p = CONTACT_HEADER.length;
       for (let index = 0; index < count; index++) {
         const r = impacts[index],
@@ -586,10 +620,12 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
         p = this.vector(out, p, face?.b);
         p = this.vector(out, p, face?.c);
       }
-      this.ring.push(
+      this.ring.pushSlice(
         this.timeMs,
         3,
-        new Uint8Array(out.buffer, out.byteOffset, out.byteLength),
+        this.scratchBytes,
+        0,
+        totalValues * Float64Array.BYTES_PER_ELEMENT,
       );
     });
   }
@@ -601,17 +637,14 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
     if (!rows.length) return;
     this.safe(() => {
       const count = Math.min(rows.length, 128);
-      const out = this.numbers(
-        JOINT_HEADER.length + count * JOINT_COLUMNS.length,
-      );
-      out.set([
-        this.generation,
-        this.tick,
-        sim.elapsed,
-        Number(accepted),
-        count,
-        rows.length - count,
-      ]);
+      const totalValues = JOINT_HEADER.length + count * JOINT_COLUMNS.length;
+      const out = this.numbers(totalValues);
+      out[0] = this.generation;
+      out[1] = this.tick;
+      out[2] = sim.elapsed;
+      out[3] = Number(accepted);
+      out[4] = count;
+      out[5] = rows.length - count;
       let p = JOINT_HEADER.length;
       for (let i = 0; i < count; i++) {
         const row = rows[i];
@@ -624,29 +657,149 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
         p = this.vector(out, p, row.angularConstraintLocal);
         p = this.vector(out, p, row.parentAngularConstraintLocal);
       }
-      this.ring.push(
+      this.ring.pushSlice(
         this.timeMs,
         7,
-        new Uint8Array(out.buffer, out.byteOffset, out.byteLength),
+        this.scratchBytes,
+        0,
+        totalValues * Float64Array.BYTES_PER_ELEMENT,
       );
     });
   }
+  private bodyKeyframeChanged(b: Body, prev: BodyKeyframeState): boolean {
+    if (prev.generation !== this.generation) return true;
+    if (
+      prev.revision !== b.revision ||
+      prev.structuralRevision !== b.structuralRevision ||
+      prev.splitRevision !== b.splitRevision ||
+      prev.deformationRevision !== b.damage?.deformationRevision ||
+      prev.repairRevision !== b.damage?.repairRevision ||
+      prev.owner !== b.owner ||
+      prev.shapeType !== b.shape?.type ||
+      prev.jointRef !== b.joint ||
+      prev.jointType !== b.joint?.type ||
+      prev.jointParent !== b.joint?.parent ||
+      prev.jointPlaneCount !== (b.joint?.planeLimits.length ?? 0)
+    )
+      return true;
+    const name = String(b.group?.name ?? b.actor?.name ?? "").slice(0, 160);
+    const kind = b.kind ?? (b.owner ? "part" : "car");
+    if (prev.name !== name || prev.kind !== kind) return true;
+    const hulls = b.hulls;
+    const hullCount = hulls?.length ?? 0;
+    if (prev.hullsRef !== hulls || prev.hullCount !== hullCount) return true;
+    const checked = Math.min(hullCount, 16);
+    for (let i = 0; i < checked; i++) {
+      const h = hulls![i];
+      if (
+        prev.hullRefs[i] !== h ||
+        prev.hullVertexCounts[i] !== h.vertices.length ||
+        prev.hullFaceCounts[i] !== h.faces.length ||
+        prev.hullEdgeCounts[i] !== h.edges.length ||
+        prev.hullOrderCounts[i] !== (h.vertexOrder?.length ?? -1)
+      )
+        return true;
+    }
+    return false;
+  }
+  private captureBodyKeyframeState(
+    b: Body,
+    recordSeq: number,
+  ): BodyKeyframeState {
+    const hulls = b.hulls;
+    const hullCount = hulls?.length ?? 0;
+    const checked = Math.min(hullCount, 16);
+    const hullRefs = new Array<CollisionHull>(checked);
+    const hullVertexCounts = new Array<number>(checked);
+    const hullFaceCounts = new Array<number>(checked);
+    const hullEdgeCounts = new Array<number>(checked);
+    const hullOrderCounts = new Array<number>(checked);
+    for (let i = 0; i < checked; i++) {
+      const h = hulls![i];
+      hullRefs[i] = h;
+      hullVertexCounts[i] = h.vertices.length;
+      hullFaceCounts[i] = h.faces.length;
+      hullEdgeCounts[i] = h.edges.length;
+      hullOrderCounts[i] = h.vertexOrder?.length ?? -1;
+    }
+    return {
+      generation: this.generation,
+      recordSeq,
+      timeMs: this.timeMs,
+      name: String(b.group?.name ?? b.actor?.name ?? "").slice(0, 160),
+      kind: b.kind ?? (b.owner ? "part" : "car"),
+      owner: b.owner,
+      shapeType: b.shape?.type,
+      revision: b.revision,
+      structuralRevision: b.structuralRevision,
+      splitRevision: b.splitRevision,
+      deformationRevision: b.damage?.deformationRevision,
+      repairRevision: b.damage?.repairRevision,
+      hullsRef: hulls,
+      hullCount,
+      hullRefs,
+      hullVertexCounts,
+      hullFaceCounts,
+      hullEdgeCounts,
+      hullOrderCounts,
+      jointRef: b.joint,
+      jointType: b.joint?.type,
+      jointParent: b.joint?.parent,
+      jointPlaneCount: b.joint?.planeLimits.length ?? 0,
+    };
+  }
   private keyframe(sim: VehicleSimulation, bodies: readonly RigidBody[]): void {
+    const bodyLimit = Math.min(bodies.length, 128);
+    let truncated = bodies.length > 128;
+    const oldestSeq = this.ring.oldestSequence;
+    const refreshAgeMs = Math.max(5000, Math.floor(this.ring.maxAgeMs * 0.5));
+    const dueBodies: Body[] = [];
+    const refreshCandidates: { body: Body; recordSeq: number }[] = [];
+    for (let i = 0; i < bodyLimit; i++) {
+      const b = bodies[i] as Body;
+      const prev = this.keyframeStates.get(b);
+      if (
+        !prev ||
+        prev.recordSeq < oldestSeq ||
+        this.bodyKeyframeChanged(b, prev)
+      ) {
+        dueBodies.push(b);
+      } else if (this.timeMs - prev.timeMs >= refreshAgeMs) {
+        refreshCandidates.push({ body: b, recordSeq: prev.recordSeq });
+      }
+    }
+    if (refreshCandidates.length) {
+      refreshCandidates.sort((a, b) => a.recordSeq - b.recordSeq);
+      const refreshWindowSlots = Math.max(
+        1,
+        Math.floor((this.ring.maxAgeMs - refreshAgeMs) / 5000),
+      );
+      const limit = Math.min(
+        refreshCandidates.length,
+        Math.max(
+          MAX_KEYFRAME_REFRESH,
+          Math.ceil(refreshCandidates.length / refreshWindowSlots),
+        ),
+      );
+      for (let i = 0; i < limit; i++) dueBodies.push(refreshCandidates[i].body);
+    }
+    if (!dueBodies.length && !truncated) return;
+
     let vertexBudget = 16384,
       faceBudget = 16384,
       edgeBudget = 32768,
       indexBudget = 65536,
       orderBudget = 16384;
-    let truncated = bodies.length > 128;
-    const entries = bodies.slice(0, 128).map((raw) => {
-      const b = raw as Body;
+    const entries = dueBodies.map((b) => {
       if ((b.hulls?.length ?? 0) > 16) truncated = true;
       const hulls = (b.hulls ?? []).slice(0, 16).map((h) => {
         if (h.faces.length > faceBudget) {
           truncated = true;
           return null;
         }
-        const indices = h.faces.reduce((sum, f) => sum + f.indices.length, 0);
+        let indices = 0;
+        for (let f = 0; f < h.faces.length; f++)
+          indices += h.faces[f].indices.length;
         if (
           h.vertices.length > vertexBudget ||
           h.faces.length > faceBudget ||
@@ -662,15 +815,34 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
         edgeBudget -= h.edges.length;
         indexBudget -= indices;
         orderBudget -= h.vertexOrder?.length ?? 0;
-        return {
-          nativeType: h.nativeType ?? null,
-          vertices: h.vertices.map((v) => [v.x, v.y, v.z]),
-          faces: h.faces.map((f) => ({
+        const vertices = new Array<[number, number, number]>(h.vertices.length);
+        for (let vi = 0; vi < h.vertices.length; vi++) {
+          const v = h.vertices[vi];
+          vertices[vi] = [v.x, v.y, v.z];
+        }
+        const faces = new Array<{
+          normal: [number, number, number];
+          constant: number;
+          indices: number[];
+        }>(h.faces.length);
+        for (let fi = 0; fi < h.faces.length; fi++) {
+          const f = h.faces[fi];
+          faces[fi] = {
             normal: [f.normal.x, f.normal.y, f.normal.z],
             constant: f.constant,
-            indices: [...f.indices],
-          })),
-          edges: h.edges.map((e) => [e[0], e[1]]),
+            indices: Array.from(f.indices),
+          };
+        }
+        const edges = new Array<[number, number]>(h.edges.length);
+        for (let ei = 0; ei < h.edges.length; ei++) {
+          const e = h.edges[ei];
+          edges[ei] = [e[0], e[1]];
+        }
+        return {
+          nativeType: h.nativeType ?? null,
+          vertices,
+          faces,
+          edges,
           vertexOrder: h.vertexOrder ? Array.from(h.vertexOrder) : null,
         };
       });
@@ -720,7 +892,10 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
           : null,
       };
     });
-    this.json(6, {
+    // Internal geometry keyframes are constructed entirely from plain arrays
+    // and scalars above; serialize directly without the untrusted-provider
+    // Object.getOwnPropertyDescriptor traversal.
+    const pushed = this.pushJson(6, {
       generation: this.generation,
       tick: this.tick,
       physicsSeconds: sim.elapsed,
@@ -728,6 +903,15 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
       collisionGeometryOnly: true,
       bodies: entries,
     });
+    if (pushed) {
+      const recordSeq = this.ring.nextSequence - 1;
+      for (let i = 0; i < dueBodies.length; i++) {
+        this.keyframeStates.set(
+          dueBodies[i],
+          this.captureBodyKeyframeState(dueBodies[i], recordSeq),
+        );
+      }
+    }
   }
   get status() {
     const r = this.ring.stats;
@@ -760,7 +944,7 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
           context: this.readContext(),
         }),
       );
-      return createCaptureBlob(this.ring.snapshot(), {
+      return createCaptureBlob(this.ring.exportSnapshot(), {
         type: "carma-bug-capture",
         version: 1,
         createdAt: new Date().toISOString(),

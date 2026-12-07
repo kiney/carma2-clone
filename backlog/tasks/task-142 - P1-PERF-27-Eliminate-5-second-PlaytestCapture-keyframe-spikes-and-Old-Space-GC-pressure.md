@@ -3,9 +3,10 @@ id: TASK-142
 title: >-
   [P1] PERF-27: Eliminate 5-second PlaytestCapture keyframe spikes and Old-Space
   GC pressure
-status: next
+status: done
 assignee: []
 created_date: '2026-12-06 23:44'
+updated_date: '2026-12-07 00:02'
 labels:
   - PERF-27
   - priority-1
@@ -49,10 +50,10 @@ Scope and constraints:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Internal keyframe recording no longer invokes Object.getOwnPropertyDescriptor per array element on engine-generated hull arrays; strict validation remains active for untrusted/external diagnostic context and event payloads.
-- [ ] #2 Unchanged body hulls are not redundantly JSON-serialized in full every 5 seconds inside a single physics tick while preserving complete geometry availability for any exported 3-minute capture.
-- [ ] #3 CaptureRing stores record payloads in pooled/slab byte buffers with typed-array metadata instead of allocating a new Uint8Array + object wrapper per push, and runtime binary writers avoid temporary .set([...]) arrays.
-- [ ] #4 Existing bug capture tests (npm run test:bug-capture, tests/bug-capture-*.test.mjs) and new regression tests covering rolling-window keyframe availability and reduced per-keyframe CPU time pass without regressions; npm run build passes.
+- [x] #1 Internal keyframe recording no longer invokes Object.getOwnPropertyDescriptor per array element on engine-generated hull arrays; strict validation remains active for untrusted/external diagnostic context and event payloads.
+- [x] #2 Unchanged body hulls are not redundantly JSON-serialized in full every 5 seconds inside a single physics tick while preserving complete geometry availability for any exported 3-minute capture.
+- [x] #3 CaptureRing stores record payloads in pooled/slab byte buffers with typed-array metadata instead of allocating a new Uint8Array + object wrapper per push, and runtime binary writers avoid temporary .set([...]) arrays.
+- [x] #4 Existing bug capture tests (npm run test:bug-capture, tests/bug-capture-*.test.mjs) and new regression tests covering rolling-window keyframe availability and reduced per-keyframe CPU time pass without regressions; npm run build passes.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -71,3 +72,9 @@ Scope and constraints:
 5. Optimize createCaptureBlob() in src/bug-capture/format.ts to reuse a single header scratch buffer or batch record headers into contiguous chunks instead of allocating 262k individual ArrayBuffers.
 6. Verify with npm run test:bug-capture, npm test, npm run build, and a short benchmark comparing keyframe CPU time and allocation rate before vs. after.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented PERF-27: pooled 1 MiB slab byte storage + typed-array metadata + zero-copy exportSnapshot() in BoundedCaptureRing; contiguous record-header buffer in createCaptureBlob(); direct trusted JSON encoding for internal keyframes (skipping Object.getOwnPropertyDescriptor walk while retaining strict validation on external context/event providers); incremental & rolling-window-safe keyframe emission (zero redundant 5s dumps for unchanged hulls, staggered refresh before 180s eviction); scalar scratch writes without temporary .set([...]) arrays; cached build script URL in main.ts. Validated with bug-capture unit tests, full npm test (3803 pass, 0 fail, 1 skip), npm run build, and Chromium tests/browser-bug-capture.mjs (PASS).
+<!-- SECTION:NOTES:END -->

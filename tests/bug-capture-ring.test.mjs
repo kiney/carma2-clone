@@ -257,4 +257,33 @@ const payload = (...values) => new Uint8Array(values);
   );
 }
 
+// Slab pooling: pushSlice, sequence tracking, exportSnapshot, and slab reuse under rotation.
+{
+  const ring = new BoundedCaptureRing({
+    maxBytes: 64 * 1024,
+    maxAgeMs: 100,
+    maxRecords: 64,
+    reserveBytes: 0,
+  });
+  const source = new Uint8Array(2048);
+  for (let i = 0; i < source.length; i++) source[i] = i & 0xff;
+  assert.equal(ring.nextSequence, 0);
+  assert.equal(ring.oldestSequence, 0);
+  for (let i = 0; i < 40; i++) {
+    assert.equal(ring.pushSlice(i * 10, 1, source, (i * 17) % 1024, 512), true);
+  }
+  assert.equal(ring.nextSequence, 40);
+  assert.equal(ring.oldestSequence, 40 - ring.stats.count);
+  const isolated = ring.snapshot();
+  const blob = createCaptureBlob(ring.exportSnapshot(), { pooled: true });
+  const decoded = decodeCapture(new Uint8Array(await blob.arrayBuffer()));
+  assert.deepEqual(decoded.records, isolated.records);
+  // Evict everything and confirm ring stays valid for new pushes.
+  ring.advance(10_000);
+  assert.equal(ring.stats.count, 0);
+  assert.equal(ring.oldestSequence, ring.nextSequence);
+  assert.equal(ring.push(10_005, 2, payload(42, 43)), true);
+  assert.deepEqual([...ring.snapshot().records[0].payload], [42, 43]);
+}
+
 console.log("Bounded bug capture ring and binary format tests passed.");

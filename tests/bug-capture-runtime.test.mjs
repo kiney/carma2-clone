@@ -494,3 +494,87 @@ test("one procedural physics step produces the same mechanics with the observer 
     recorded.dispose();
   }
 });
+
+test("internal keyframes skip descriptor walks and avoid redundant 5s re-serialization while keeping rolling-window coverage", async () => {
+  let activeMs = 0;
+  const capture = new PlaytestCapture({
+    maxBytes: 16 * MiB,
+    maxAgeMs: 180_000,
+    now: () => activeMs,
+    readContext: () => ({ track: "timber" }),
+  });
+  const bodies = Array.from({ length: 40 }, (_, i) => {
+    const b = body();
+    b.group.name = `body-${i}`;
+    return b;
+  });
+  capture.session();
+  capture.beginFrame(0, true);
+
+  // Spy on Object.getOwnPropertyDescriptor during internal keyframe emission.
+  const originalGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+  let descriptorCalls = 0;
+  Object.getOwnPropertyDescriptor = function (...args) {
+    descriptorCalls++;
+    return originalGetOwnPropertyDescriptor.apply(this, args);
+  };
+  try {
+    capture.startStep({ elapsed: 0 }, bodies);
+  } finally {
+    Object.getOwnPropertyDescriptor = originalGetOwnPropertyDescriptor;
+  }
+  assert.equal(
+    descriptorCalls,
+    0,
+    "internal keyframe serialization must not invoke Object.getOwnPropertyDescriptor",
+  );
+  const initialKeyframes = capture.ring
+    .snapshot()
+    .records.filter((r) => r.kind === 6);
+  assert.equal(initialKeyframes.length, 1);
+  assert.equal(json(initialKeyframes[0]).bodies.length, 40);
+
+  // At 5s..85s with unchanged bodies, no redundant keyframe records are written.
+  for (let t = 5000; t <= 85_000; t += 5000) {
+    activeMs = t;
+    capture.beginFrame(t, true);
+    capture.startStep({ elapsed: t / 1000 }, bodies);
+  }
+  assert.equal(
+    capture.ring.snapshot().records.filter((r) => r.kind === 6).length,
+    1,
+    "unchanged bodies should not be re-serialized every 5 seconds",
+  );
+
+  // Mutating one body's revision emits ONLY that body at the next 5s mark.
+  bodies[7].damage.deformationRevision++;
+  activeMs = 90_000;
+  capture.beginFrame(90_000, true);
+  capture.startStep({ elapsed: 90 }, bodies);
+  const at90s = capture.ring.snapshot().records.filter((r) => r.kind === 6);
+  assert.equal(at90s.length, 2);
+  // At 90s (half of 180s window), modified body + staggered refresh batch (up to 16) are emitted,
+  // not all 40 unchanged bodies at once.
+  const at90sBodies = json(at90s[1]).bodies;
+  assert.ok(at90sBodies.length >= 1 && at90sBodies.length <= 17);
+  assert.ok(at90sBodies.some((entry) => entry.name === "body-7"));
+
+  // Advance past the 180s rolling window so the t=0 keyframe is evicted by age.
+  for (let t = 95_000; t <= 200_000; t += 5000) {
+    activeMs = t;
+    capture.beginFrame(t, true);
+    capture.startStep({ elapsed: t / 1000 }, bodies);
+  }
+  const exported = await decoded(capture);
+  const retainedNames = new Set(
+    exported.records
+      .filter((r) => r.kind === 6)
+      .flatMap((r) => json(r).bodies.map((entry) => entry.name)),
+  );
+  assert.equal(
+    retainedNames.size,
+    40,
+    "all 40 active bodies must remain represented in keyframes after the initial t=0 keyframe ages out",
+  );
+  assert.equal(capture.status.errors, 0);
+});

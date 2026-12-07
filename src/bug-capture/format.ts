@@ -134,14 +134,21 @@ export function createCaptureBlob(
   view.setUint32(8, CAPTURE_FORMAT_VERSION, true);
   view.setUint32(12, encodedMetadata.byteLength, true);
   view.setUint32(16, snapshot.records.length, true);
+  const recordHeaders = new Uint8Array(
+    snapshot.records.length * CAPTURE_RECORD_HEADER_BYTES,
+  );
+  const recordView = new DataView(recordHeaders.buffer);
   const parts: BlobPart[] = [header, encodedMetadata];
-  for (const record of snapshot.records) {
-    const recordHeader = new ArrayBuffer(CAPTURE_RECORD_HEADER_BYTES);
-    const recordView = new DataView(recordHeader);
-    recordView.setFloat64(0, record.timeMs, true);
-    recordView.setUint32(8, record.kind, true);
-    recordView.setUint32(12, record.payload.byteLength, true);
-    parts.push(recordHeader, record.payload);
+  for (let i = 0; i < snapshot.records.length; i++) {
+    const record = snapshot.records[i];
+    const offset = i * CAPTURE_RECORD_HEADER_BYTES;
+    recordView.setFloat64(offset, record.timeMs, true);
+    recordView.setUint32(offset + 8, record.kind, true);
+    recordView.setUint32(offset + 12, record.payload.byteLength, true);
+    parts.push(
+      recordHeaders.subarray(offset, offset + CAPTURE_RECORD_HEADER_BYTES),
+      record.payload,
+    );
   }
   return new Blob(parts, { type: "application/octet-stream" });
 }

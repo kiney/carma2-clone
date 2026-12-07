@@ -404,11 +404,12 @@ const stats = {
   physicsSkippedMs: 0,
   assetWarnings: assets.warnings,
 };
+const buildScriptUrl =
+  document.querySelector<HTMLScriptElement>('script[type="module"]')?.src ??
+  "development";
 const bugCapture = new PlaytestCapture({
   readContext: () => ({
-    build:
-      document.querySelector<HTMLScriptElement>('script[type="module"]')?.src ??
-      "development",
+    build: buildScriptUrl,
     track: currentTrack,
     car: currentCar,
     race: definition?.name,
