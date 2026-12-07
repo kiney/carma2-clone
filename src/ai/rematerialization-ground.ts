@@ -43,6 +43,7 @@ export function alignNativeRematerializationGround(
   modelPosition: Vector3,
   savedRow2: Vector3,
   ray: NativeGroundRay,
+  stableRay = false,
 ) {
   const position = store(store(modelPosition).multiplyScalar(6.9));
   const row = store(savedRow2);
@@ -82,7 +83,9 @@ export function alignNativeRematerializationGround(
     do {
       second = query(origin, direction);
       if (second.fraction <= 1) break;
-      count++;
+      // Original code repeats this exact segment. A synchronous world query
+      // against unchanged geometry gives the same miss on all 20 probes.
+      count = stableRay ? 20 : count + 1;
     } while (count < 20);
     count++;
     second = {

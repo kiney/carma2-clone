@@ -112,6 +112,7 @@ export class NativeOpponentPlacement {
       );
     };
     const runtime = new NativeRematerializationState(actor, {
+      stableGroundRay: true,
       ray: (origin, direction) => {
         // The ground helper already performs wrapper41e380's metric-to-model
         // Float32 stores. Its callback consumes model coordinates directly.

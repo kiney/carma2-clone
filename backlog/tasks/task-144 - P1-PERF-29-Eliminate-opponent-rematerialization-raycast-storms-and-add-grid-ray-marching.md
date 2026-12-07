@@ -3,9 +3,10 @@ id: TASK-144
 title: >-
   [P1] PERF-29: Eliminate opponent rematerialization raycast storms and add grid
   ray-marching
-status: next
+status: done
 assignee: []
 created_date: '2026-12-06 23:44'
+updated_date: '2026-12-07 00:32'
 labels:
   - PERF-29
   - priority-1
@@ -53,10 +54,10 @@ Scope and constraints:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Production opponent rematerialization executes at most 3 world raycasts per ground-alignment attempt (down from 22) while returning numerically identical pose, normal, and fraction; tests/rematerialization-ground.test.mjs passes unchanged.
-- [ ] #2 WorldCollision.raycast uses 2D grid ray-marching (and single-cell lookup for vertical rays) with identical hit results to the previous full-AABB scan.
-- [ ] #3 VehicleSimulation.testCarPlacement skips distant PHIL bodies via fast bounding-sphere/AABB pre-filtering without calling transformHulls on non-overlapping bodies.
-- [ ] #4 Relevant AI/world/placement tests, full npm test, and npm run build pass without regressions.
+- [x] #1 Production opponent rematerialization executes at most 3 world raycasts per ground-alignment attempt (down from 22) while returning numerically identical pose, normal, and fraction; tests/rematerialization-ground.test.mjs passes unchanged.
+- [x] #2 WorldCollision.raycast uses 2D grid ray-marching (and single-cell lookup for vertical rays) with identical hit results to the previous full-AABB scan.
+- [x] #3 VehicleSimulation.testCarPlacement skips distant PHIL bodies via fast bounding-sphere/AABB pre-filtering without calling transformHulls on non-overlapping bodies.
+- [x] #4 Relevant AI/world/placement tests, full npm test, and npm run build pass without regressions.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -80,3 +81,9 @@ Scope and constraints:
    - testCarPlacement produces identical blocked/clear outcomes while skipping distant PHIL bodies.
 6. Run tests/rematerialization-ground.test.mjs, tests/ai04-rematerialization.test.mjs, tests/ai-native-fallen.test.mjs, tests/world.test.mjs, npm test, and npm run build.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Production alignment uses two or three world queries per attempt and preserves the Float32 pose and count-21 miss result. The placement prefilter compares native stationary bounds before any distant hull transformation, including attached descendants and mutable geometry. Ordinary rays traverse an XZ supercover with legacy distance tie order, dynamic snapshots and single-cell vertical queries. The diagonal regression visited 94/400 cells and tested 188/800 triangles. Production build and full integrated suite passed (3833 passed, 1 skipped for absent Advanced OPTIONS). Chromium verified Stock/Advanced opponent recovery, four-car collisions, and grounded/airborne Porker2 splits and repair. Browser reports are under ignored artifacts/perf-phase-1/.
+<!-- SECTION:NOTES:END -->

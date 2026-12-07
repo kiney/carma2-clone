@@ -409,3 +409,369 @@ test("warm repeated local queries retain the face cache", () => {
     "a warm query reuses cell indexes and face bounds",
   );
 });
+
+function tiledRayWorld(count = 20) {
+  const root = new THREE.Group();
+  for (let x = 0; x < count; x++)
+    for (let z = 0; z < count; z++) {
+      const x0 = x * 4 + 0.25,
+        z0 = z * 4 + 0.25;
+      const tile = new THREE.Mesh(
+        faceGeometry([
+          x0,
+          0,
+          z0,
+          x0 + 3.5,
+          0,
+          z0,
+          x0,
+          0,
+          z0 + 3.5,
+          x0 + 3.5,
+          0,
+          z0,
+          x0 + 3.5,
+          0,
+          z0 + 3.5,
+          x0,
+          0,
+          z0 + 3.5,
+        ]),
+        new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+      );
+      tile.name = `tile-${x}-${z}`;
+      root.add(tile);
+    }
+  return { root, world: new WorldCollision(root) };
+}
+
+test("ordinary diagonal ray marching preserves the broad hit with linear cell work", (t) => {
+  const { world } = tiledRayWorld();
+  const origin = new THREE.Vector3(1, 10, 1),
+    delta = new THREE.Vector3(76, -20, 76);
+  world.faceDiagnostics = {};
+  const actual = hitSummary(world.raycast(origin, delta, delta.length())),
+    fast = { ...world.faceDiagnostics };
+  world.faceDiagnostics = {};
+  const expected = legacyRaycast(world, origin, delta, delta.length()),
+    broad = world.faceDiagnostics;
+  assert.ok(actual);
+  assert.deepEqual(actual, expected);
+  assert.equal(fast.rayGridQueries, 1);
+  assert.ok(fast.rayCellLookups <= 6 * 20, JSON.stringify(fast));
+  assert.ok(
+    fast.cellVisits < broad.cellVisits / 2,
+    JSON.stringify({ fast, broad }),
+  );
+  assert.ok(
+    fast.ordinaryRayFaceTests < broad.ordinaryRayFaceTests / 2,
+    JSON.stringify({ fast, broad }),
+  );
+  t.diagnostic(
+    `${fast.cellVisits}/${broad.cellVisits} cells; ${fast.ordinaryRayFaceTests}/${broad.ordinaryRayFaceTests} triangle tests`,
+  );
+});
+
+test("vertical rays use one cached cell including padded boundary discovery", () => {
+  const { world } = worldWith(
+    floor("positive-boundary", 4, 4),
+    floor("negative-boundary", -4, -4),
+    floor("origin-boundary", 0, 0),
+  );
+  for (const [x, z] of [
+    [4, 4],
+    [-4, -4],
+    [0, 0],
+    [3.999999, 4.000001],
+    [4.5, 4.5],
+  ]) {
+    const origin = new THREE.Vector3(x, 3, z),
+      direction = new THREE.Vector3(0, -1, 0);
+    world.faceDiagnostics = {};
+    const actual = hitSummary(world.raycast(origin, direction, 5)),
+      counts = { ...world.faceDiagnostics };
+    assert.deepEqual(actual, legacyRaycast(world, origin, direction, 5));
+    assert.equal(counts.rayGridQueries, 1);
+    assert.equal(counts.rayCellLookups, 1, JSON.stringify(counts));
+    world.faceDiagnostics = {};
+    assert.deepEqual(hitSummary(world.raycast(origin, direction, 5)), actual);
+    assert.equal(world.faceDiagnostics.rayCellLookups, 1);
+    assert.equal(world.faceDiagnostics.rayCellBucketBuilds ?? 0, 0);
+    assert.equal(
+      world.faceDiagnostics.rayCellSourceLookups ?? 0,
+      x === 4.5 ? 1 : 0,
+    );
+  }
+});
+
+test("marching direction and spanning faces preserve legacy first-cell tie order", () => {
+  const first = new THREE.Mesh(
+    faceGeometry([8, 0, 8, 16, 0, 8, 8, 0, 16]),
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  );
+  first.name = "authored-first";
+  const spanning = new THREE.Mesh(
+    faceGeometry([0, 0, 0, 32, 0, 0, 0, 0, 32]),
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  );
+  spanning.name = "legacy-cell-first";
+  const { world } = worldWith(first, spanning);
+  for (const origin of [
+    new THREE.Vector3(24, 12, 24),
+    new THREE.Vector3(0, 12, 0),
+  ]) {
+    const direction = new THREE.Vector3(12, 0, 12).sub(origin),
+      length = direction.length() * 2;
+    const expected = legacyRaycast(world, origin, direction, length);
+    assert.ok(expected);
+    assert.equal(expected.face.actor, "legacy-cell-first");
+    assert.deepEqual(
+      hitSummary(world.raycast(origin, direction, length)),
+      expected,
+    );
+  }
+});
+
+test("DDA clips long outside segments and expands its footprint after static mutations", () => {
+  const wall = new THREE.Mesh(
+    faceGeometry([0, -1, -1, 0, 1, -1, 0, 0, 1]),
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  );
+  wall.name = "clipped-wall";
+  const { root, world } = worldWith(wall);
+  for (const sign of [-1, 1]) {
+    const origin = new THREE.Vector3(sign * 10000, 0, 0),
+      direction = new THREE.Vector3(-sign, 0, 0);
+    world.faceDiagnostics = {};
+    const actual = hitSummary(world.raycast(origin, direction, 20000)),
+      counts = { ...world.faceDiagnostics };
+    assert.deepEqual(actual, legacyRaycast(world, origin, direction, 20000));
+    assert.ok(actual);
+    assert.ok(counts.rayCellLookups <= 4, JSON.stringify(counts));
+  }
+  wall.position.x = 40;
+  world.invalidateActors([wall]);
+  const movedOrigin = new THREE.Vector3(45, 0, 0),
+    direction = new THREE.Vector3(-1, 0, 0);
+  assert.deepEqual(
+    hitSummary(world.raycast(movedOrigin, direction, 10)),
+    legacyRaycast(world, movedOrigin, direction, 10),
+  );
+  assert.equal(world.raycast(movedOrigin, direction, 10).point.x, 40);
+  const added = floor("late-outside-grid", -40, -40);
+  root.add(added);
+  world.invalidateActors([root]);
+  const from = new THREE.Vector3(-40, 2, -39);
+  assert.deepEqual(
+    hitSummary(world.raycast(from, new THREE.Vector3(0, -1, 0), 4)),
+    legacyRaycast(world, from, new THREE.Vector3(0, -1, 0), 4),
+  );
+  assert.ok(world.raycast(from, new THREE.Vector3(0, -1, 0), 4));
+});
+
+function rayOwner() {
+  return {
+    state: {
+      position: new THREE.Vector3(),
+      predictedPosition: new THREE.Vector3(),
+      orientation: new THREE.Quaternion(),
+      velocity: new THREE.Vector3(),
+      angularVelocity: new THREE.Vector3(),
+    },
+    properties: {
+      mass: 1,
+      inertia: new THREE.Vector3(1, 1, 1),
+      centerOfMass: new THREE.Vector3(),
+      worldFriction: 0,
+    },
+    hulls: [],
+  };
+}
+
+test("moving world colliders and drivable actors remain available outside the static DDA footprint", () => {
+  const { world } = worldWith(floor("distant-static", 100, 100));
+  const moving = new THREE.Group(),
+    movingFace = floor("moving-world", 0, 0, 1),
+    owner = rayOwner();
+  moving.add(movingFace);
+  world.addDynamic(owner, moving, false, true);
+  const drivable = new THREE.Group(),
+    drivableFace = floor("drivable", 0, 0, 0.5),
+    drivableOwner = rayOwner();
+  drivable.add(drivableFace);
+  world.addDynamic(drivableOwner, drivable, true, false);
+  const origin = new THREE.Vector3(-0.5, 3, 0.5),
+    delta = new THREE.Vector3(1, -4, 1);
+  for (const x of [0, 30, 0]) {
+    moving.position.x = x;
+    world.refreshDynamic(owner);
+    const actual = hitSummary(world.raycast(origin, delta, delta.length()));
+    assert.deepEqual(
+      actual,
+      legacyRaycast(world, origin, delta, delta.length()),
+    );
+    if (x === 0) assert.equal(actual?.face.actor, "moving-world");
+    else assert.equal(actual?.face.actor, "drivable");
+  }
+});
+
+test("deterministic rays match full-AABB hits through corners, grid lines and parallel axes", () => {
+  const { world } = tiledRayWorld(12);
+  const rays = [
+    [new THREE.Vector3(0, 6, 0), new THREE.Vector3(48, -12, 48)],
+    [new THREE.Vector3(48, 6, 0), new THREE.Vector3(-48, -12, 48)],
+    [new THREE.Vector3(4, 6, -4), new THREE.Vector3(0, -8, 60)],
+    [new THREE.Vector3(-4, 6, 4), new THREE.Vector3(60, -8, 0)],
+    [new THREE.Vector3(2, 1, 2), new THREE.Vector3(40, 0, 40)],
+    [new THREE.Vector3(-4, 6, -4), new THREE.Vector3(60, -1e-8, 60)],
+  ];
+  let seed = 42145;
+  const sample = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+  for (let i = 0; i < 80; i++) {
+    const origin = new THREE.Vector3(
+      sample() * 70 - 10,
+      sample() * 10 + 0.1,
+      sample() * 70 - 10,
+    );
+    rays.push([
+      origin,
+      new THREE.Vector3(sample() * 70 - 10, -2, sample() * 70 - 10).sub(origin),
+    ]);
+  }
+  let hits = 0;
+  for (const [origin, direction] of rays) {
+    const length = direction.length(),
+      expected = legacyRaycast(world, origin, direction, length);
+    assert.deepEqual(
+      hitSummary(world.raycast(origin, direction, length)),
+      expected,
+    );
+    if (expected) hits++;
+  }
+  assert.ok(hits > 25, `${hits} meaningful ray hits`);
+});
+
+test("vertical boundary discovery retains a rounded barycentric hit from the neighboring cell", () => {
+  const boundary = new THREE.Mesh(
+    faceGeometry([100, 0, -1, 4, 0, 1, 4, 0, -1]),
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  );
+  const { world } = worldWith(boundary),
+    origin = new THREE.Vector3(4 - 2 * Number.EPSILON, 2, 0),
+    direction = new THREE.Vector3(0, -1, 0);
+  assert.equal(Math.floor(origin.x / 4), 0);
+  assert.ok(world.cells.get("1,0") && !world.cells.get("0,0"));
+  const expected = legacyRaycast(world, origin, direction, 4);
+  assert.ok(
+    expected,
+    "Three's rounded subtraction accepts the projected boundary",
+  );
+  assert.deepEqual(hitSummary(world.raycast(origin, direction, 4)), expected);
+});
+
+test("vertical bucket invalidation and native Y probes retain legacy snapshots and overrides", () => {
+  const face = floor("cached-floor", 0, 0),
+    { world } = worldWith(face);
+  const origin = new THREE.Vector3(0, 4, 1),
+    down = new THREE.Vector3(0, -1, 0);
+  const legacyY = () => {
+    const query = world.queryLocalSurfaces;
+    try {
+      world.queryLocalSurfaces = (min, max, includeNonSolid) =>
+        world.querySurfaces(min, max, includeNonSolid);
+      return world.nativeYBelow(origin);
+    } finally {
+      world.queryLocalSurfaces = query;
+    }
+  };
+  assert.ok(world.raycast(origin, down, 5));
+  world.faceDiagnostics = {};
+  assert.deepEqual(world.nativeYBelow(origin), legacyY());
+  assert.equal(world.faceDiagnostics.rayCellLookups, 1);
+  assert.equal(world.faceDiagnostics.rayCellSourceLookups ?? 0, 0);
+  face.position.y = 2;
+  world.invalidateActors([face]);
+  world.faceDiagnostics = {};
+  assert.equal(world.raycast(origin, down, 5).point.y, 2);
+  assert.equal(world.faceDiagnostics.rayCellBucketBuilds, 1);
+  assert.deepEqual(world.nativeYBelow(origin), legacyY());
+  face.userData.worldSmashDisabled = true;
+  world.invalidateActors([face]);
+  assert.equal(world.raycast(origin, down, 5), null);
+  assert.deepEqual(world.nativeYBelow(origin), legacyY());
+
+  let calls = 0;
+  world.queryLocalSurfaces = () => {
+    calls++;
+    return [];
+  };
+  assert.equal(world.raycast(origin, down, 5), null);
+  assert.equal(calls, 1, "ordinary rays preserve custom query outlets");
+  world.nativeYBelow(origin);
+  assert.equal(calls, 2, "native Y probes preserve custom query outlets");
+});
+
+test("dense single-cell verticals read the original cell once without retaining copies", () => {
+  const { world } = worldWith(
+    ...Array.from({ length: 128 }, (_, i) => floor(`dense-${i}`, 1, 1)),
+    floor("sparse-footprint-anchor", 200, 200),
+  );
+  const origin = new THREE.Vector3(1, 2, 2),
+    down = new THREE.Vector3(0, -1, 0);
+  const get = world.cells.get.bind(world.cells);
+  let reads = 0;
+  world.cells.get = (key) => {
+    reads++;
+    return get(key);
+  };
+  for (let i = 0; i < 2; i++) {
+    reads = 0;
+    assert.equal(world.raycast(origin, down, 4)?.surface.actor.name, "dense-0");
+    assert.equal(reads, 1);
+    assert.equal(
+      world.rayVerticalCells.size,
+      0,
+      "interior cells reuse the original grid index",
+    );
+  }
+  // Repeated sparse/out-of-world fringe probes must not retain empty buckets.
+  for (let i = 0; i < 24; i++)
+    world.raycast(new THREE.Vector3(100 + i * 4, 2, 100), down, 4);
+  assert.equal(world.rayVerticalCells.size, 0);
+});
+
+test("equal dynamic and static ray hits retain legacy source-family order", () => {
+  const staticFace = floor("static-tie-winner", 0, 0),
+    { world } = worldWith(staticFace);
+  for (const [name, drivable, worldCollider] of [
+    ["world-collider-tie", false, true],
+    ["drivable-tie", true, false],
+  ]) {
+    const actor = new THREE.Group();
+    actor.add(floor(name, 0, 0));
+    world.addDynamic(rayOwner(), actor, drivable, worldCollider);
+  }
+  const origin = new THREE.Vector3(-0.5, 2, 0.5),
+    direction = new THREE.Vector3(1, -4, 1);
+  assert.equal(
+    world.raycast(origin, direction, 5).surface.actor.name,
+    "static-tie-winner",
+  );
+  assert.deepEqual(
+    hitSummary(world.raycast(origin, direction, 5)),
+    legacyRaycast(world, origin, direction, 5),
+  );
+  staticFace.userData.worldSmashDisabled = true;
+  world.invalidateActors([staticFace]);
+  assert.equal(
+    world.raycast(origin, direction, 5).surface.actor.name,
+    "world-collider-tie",
+  );
+  assert.deepEqual(
+    hitSummary(world.raycast(origin, direction, 5)),
+    legacyRaycast(world, origin, direction, 5),
+  );
+});

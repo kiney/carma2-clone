@@ -27,6 +27,8 @@ export interface NativeRematerializationActor {
 
 export interface NativeRematerializationCallbacks {
   ray: NativeGroundRay;
+  /** Identical rays within one synchronous alignment return identical hits. */
+  stableGroundRay?: boolean;
   /** Caller performs engine cache, old-matrix, wheel, drivetrain and reset writes. */
   applyAttemptReset(alignedPose: NativeActorPose, velocity: Vector3): void;
   /** Native public result: 0 means obstructed; -1 and 1 are accepted. */
@@ -109,6 +111,7 @@ export class NativeRematerializationState {
         attemptPosition,
         saved.row2,
         this.callbacks.ray,
+        this.callbacks.stableGroundRay,
       );
       const alignedPose: NativeActorPose = {
         row0: aligned.row0.clone(),

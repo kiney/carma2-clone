@@ -2678,14 +2678,22 @@ export class VehicleSimulation {
 
       // Collection can pull new scenery into PHIL. Read roots AFTER it, keeping
       // passive/sleeping headers. Physical AddObject prepends each child.
-      const children = new Map<RigidBody, SimulationBody[]>();
-      for (const child of [...this.debris, ...this.noncars]) {
-        if (!child.joint) continue;
-        const parent = child.joint.parent,
-          siblings = children.get(parent) ?? [];
-        siblings.unshift(child);
-        children.set(parent, siblings);
-      }
+      let children: Map<RigidBody, SimulationBody[]> | null | undefined;
+      const childrenOf = (parent: RigidBody) => {
+        if (children === undefined) {
+          children = null;
+          for (const list of [this.debris, this.noncars])
+            for (const child of list) {
+              if (!child.joint) continue;
+              children ??= new Map();
+              const jointParent = child.joint.parent,
+                siblings = children.get(jointParent) ?? [];
+              siblings.unshift(child);
+              children.set(jointParent, siblings);
+            }
+        }
+        return children?.get(parent);
+      };
       const parentOf = (body: RigidBody): RigidBody | undefined =>
         "joint" in body
           ? (body as DetachedBody | NonCarBody).joint?.parent
@@ -2695,7 +2703,7 @@ export class VehicleSimulation {
           ? Number(body.rigidFlags) >>> 0
           : (this.philFields.get(body)?.flags ?? 0);
       const visited = new Set<RigidBody>(),
-        bounds = this.sensiblePlaceBounds(car, hulls);
+        bounds = this.sensiblePlaceBounds(car, car.hulls);
       const blocked = (body: RigidBody): boolean => {
         if (visited.has(body)) return false;
         visited.add(body);
@@ -2707,9 +2715,13 @@ export class VehicleSimulation {
           nativePairAllowed(car, body) &&
           !((flagsOf(car) | flagsOf(body)) & 4)
         ) {
-          const local = this.sensiblePlaceHulls(body as SimulationBody),
-            other = transformHulls(body, local),
-            otherBounds = this.sensiblePlaceBounds(body, local);
+          // Common BOX/WIRE/SPHERE dispatch preserves aggregate local bounds.
+          // Test the exact native/F32 envelope before constructing common
+          // boxes or transforming any vertices/planes of a distant object.
+          const otherBounds = this.sensiblePlaceBounds(
+            body,
+            (body as SimulationBody).hulls,
+          );
           // Stationary native prepared+f4 expands physical bb1 by double.0025
           // with Float32 stores. This is distinct from LOCAL plane tolerance
           // .005 and from wheel bb2. Moving historical+f4 lifetime is documented.
@@ -2723,26 +2735,46 @@ export class VehicleSimulation {
               Math.fround(otherBounds.max.getComponent(axis) + 0.0025),
             );
           }
-          if (
-            bounds.intersectsBox(otherBounds) &&
-            transformed.some((a) =>
-              other.some((b) => placementHullsOverlap(a, b)),
+          if (bounds.intersectsBox(otherBounds)) {
+            const local = this.sensiblePlaceHulls(body as SimulationBody),
+              other = transformHulls(body, local);
+            if (
+              transformed.some((a) =>
+                other.some((b) => placementHullsOverlap(a, b)),
+              )
             )
-          )
-            return true;
+              return true;
+          }
         }
-        return (children.get(body) ?? []).some(blocked);
+        return childrenOf(body)?.some(blocked) ?? false;
       };
       return this.phil.registeredBodies.some(blocked) ? 0 : -1;
     } finally {
       this.sensiblePlaceQueryDepth--;
     }
   }
+  private readonly sensiblePlaceLocalBounds = new WeakMap<
+    CollisionHull[],
+    Box3
+  >();
   private sensiblePlaceBounds(body: RigidBody, hulls: CollisionHull[]): Box3 {
+    let local: Box3;
+    if (isNativeSphereBody(body)) local = nativeBodyLocalBounds(body);
+    else {
+      const immutable = hasImmutableCollisionHulls(hulls);
+      const retained = immutable
+        ? this.sensiblePlaceLocalBounds.get(hulls)
+        : undefined;
+      local = retained ?? hullsBounds(hulls);
+      // Crush adapters replace sealed shape graphs; mutable diagnostic shapes
+      // must be rescanned even if their array identity remains unchanged.
+      if (immutable && !retained)
+        this.sensiblePlaceLocalBounds.set(hulls, local);
+    }
     // The existing helper is verified GetNewBoundingBox45fab0, despite its
     // original reclaim name. Preserve aggregate local bb1 and F32 contributions.
     return nativeNonCarReclaimBounds(
-      hullsBounds(hulls),
+      local,
       new Matrix4().compose(
         body.state.position,
         body.state.orientation,

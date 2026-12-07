@@ -5,6 +5,7 @@ import {
   NativeOpponentPlacement,
   nativeRematerializationSectionPose,
 } from "../src/physics/opponent-placement.ts";
+import { alignNativeRematerializationGround } from "../src/ai/rematerialization-ground.ts";
 import { NativePathView } from "../src/ai/path-view.ts";
 
 const section = (a = 0, b = 1) => ({
@@ -134,6 +135,45 @@ test("24 rejected attempts restore admitted pose and fall back once without volu
   assert.deepEqual([f.car.state.accForce, f.car.state.brakeForce], [0, 0]);
   assert.deepEqual(f.car.state.velocity.toArray(), [0, 0, 0]);
   assert.deepEqual(f.car.state.angularVelocity.toArray(), [0, 0, 0]);
+});
+
+test("production alignment bounds every placement attempt to three world rays on an open road", () => {
+  let calls = 0;
+  const perAttempt = [];
+  const up = new Vector3(0, 1, 0);
+  const f = fixture({
+    world: {
+      raycast(origin, direction, length) {
+        calls++;
+        return origin.y > 0 && origin.y <= length
+          ? { distance: origin.y, normal: up }
+          : null;
+      },
+    },
+    place: () => {
+      perAttempt.push(calls);
+      calls = 0;
+      return 0;
+    },
+  });
+  f.placement.onSection(f.car, pathView(f.nodes), 0, 8);
+  assert.equal(perAttempt.length, 24);
+  assert.deepEqual(new Set(perAttempt), new Set([2, 3]));
+});
+
+test("stable ground probes preserve native aligned pose and fraction", () => {
+  const pos = new Vector3(1, 0, 3);
+  const row = new Vector3(0, 0, 1);
+  for (const lower of [0.25, 100]) {
+    const ray = (origin, dir) => ({
+      fraction: Math.abs(dir.y) < 1 ? lower : origin.y > 1 ? 1 : 0.8,
+      normal: new Vector3(0.25, 0.93, 0.2),
+    });
+    const direct = alignNativeRematerializationGround(pos, row, ray);
+    const stable = alignNativeRematerializationGround(pos, row, ray, true);
+    assert.deepEqual({ ...stable, queries: direct.queries }, direct);
+    assert.equal(stable.queries, 3);
+  }
 });
 
 test("success on attempt 24 resets special volume once and skips fallback", () => {

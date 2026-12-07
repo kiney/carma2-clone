@@ -90,6 +90,7 @@ export interface Surface {
   native?: NativeModelPickFace;
   constant?: number;
 }
+const EMPTY_RAY_SURFACES: readonly Surface[] = Object.freeze([]);
 export interface WorldSyncDiagnostics {
   nativePreparedActorHits?: number;
   nativePreparedGeometryHits?: number;
@@ -116,6 +117,10 @@ export interface WorldFaceDiagnostics extends FaceIndexDiagnostics {
   guardSweepFaces?: number;
   guardEnvelopeFallbacks?: number;
   ordinaryRayFaceTests?: number;
+  rayGridQueries?: number;
+  rayCellLookups?: number;
+  rayCellBucketBuilds?: number;
+  rayCellSourceLookups?: number;
 }
 interface DynamicNodeState {
   object: THREE.Object3D;
@@ -174,6 +179,18 @@ export class WorldCollision {
     readonly number[]
   >();
   private cells = new Map<string, Surface[]>();
+  // Publication only expands this footprint; retirement may leave extra empty
+  // cells until the next rebuild. No ray scans the scenery to recover bounds.
+  private rayGridMinX = Infinity;
+  private rayGridMaxX = -Infinity;
+  private rayGridMinZ = Infinity;
+  private rayGridMaxZ = -Infinity;
+  private raySurfaceCells = new WeakMap<Surface, { x: number; z: number }>();
+  private rayVerticalRevision?: object;
+  private rayVerticalCells = new Map<
+    string,
+    (readonly Surface[] | undefined)[]
+  >();
   private staticOwners = new Map<THREE.Mesh, StaticColliderState>();
   private staticMembership = new Map<THREE.Object3D, Set<THREE.Mesh>>();
   private staticChildren = new Map<THREE.Object3D, readonly THREE.Object3D[]>();
@@ -421,6 +438,9 @@ export class WorldCollision {
       this.syncDiagnostics.staticRebuilds =
         (this.syncDiagnostics.staticRebuilds ?? 0) + 1;
     this.cells.clear();
+    this.rayGridMinX = this.rayGridMinZ = Infinity;
+    this.rayGridMaxX = this.rayGridMaxZ = -Infinity;
+    this.raySurfaceCells = new WeakMap();
     this.staticOwners.clear();
     this.staticMembership.clear();
     this.staticChildren.clear();
@@ -648,6 +668,11 @@ export class WorldCollision {
     const minZ = Math.floor(Math.min(a.z, b.z, c.z) / this.cellSize),
       maxZ = Math.floor(Math.max(a.z, b.z, c.z) / this.cellSize);
     if ((maxX - minX + 1) * (maxZ - minZ + 1) > 25000) return;
+    this.rayGridMinX = Math.min(this.rayGridMinX, minX);
+    this.rayGridMaxX = Math.max(this.rayGridMaxX, maxX);
+    this.rayGridMinZ = Math.min(this.rayGridMinZ, minZ);
+    this.rayGridMaxZ = Math.max(this.rayGridMaxZ, maxZ);
+    this.raySurfaceCells.set(s, { x: minX, z: minZ });
     for (let x = minX; x <= maxX; x++)
       for (let z = minZ; z <= maxZ; z++) {
         const key = `${x},${z}`;
@@ -2021,7 +2046,18 @@ export class WorldCollision {
           )
             result.add(s);
       }
-    const bounds = new THREE.Box3(min, max);
+    this.appendWorldColliderSurfaces(
+      new THREE.Box3(min, max),
+      result,
+      includeNonSolid,
+    );
+    return [...result];
+  }
+  private appendWorldColliderSurfaces(
+    bounds: THREE.Box3,
+    result: Set<Surface>,
+    includeNonSolid: boolean,
+  ): void {
     for (const [body, entry] of this.dynamic) {
       if (!entry.worldCollider || !entry.actor.visible) continue;
       const oldBounds = entry.bounds
@@ -2052,7 +2088,277 @@ export class WorldCollision {
         if (includeNonSolid || !/^[!>]/.test(surface.material))
           result.add(surface);
     }
-    return [...result];
+  }
+  /** Interior vertical rays read their actual grid cell directly. At cell
+   * boundaries a ray cell owns up to eight immutable fringe variants, built
+   * lazily in the exact original X/Z/cell row order; warm vertical probes
+   * do one ray-index lookup, including floating-point boundary hits. Static
+   * publication invalidates the cache, independently of dynamic snapshots.
+   */
+  private verticalRayCell(
+    x: number,
+    z: number,
+    x0: number,
+    x1: number,
+    z0: number,
+    z1: number,
+  ): readonly Surface[] {
+    if (this.rayVerticalRevision !== this.staticGuardRevision) {
+      this.rayVerticalCells.clear();
+      this.rayVerticalRevision = this.staticGuardRevision;
+    }
+    const diagnostics = this.faceDiagnostics;
+    if (diagnostics)
+      diagnostics.rayCellLookups = (diagnostics.rayCellLookups ?? 0) + 1;
+    const key = `${x},${z}`;
+    if (x0 === x && x1 === x && z0 === z && z1 === z) {
+      if (diagnostics)
+        diagnostics.rayCellSourceLookups =
+          (diagnostics.rayCellSourceLookups ?? 0) + 1;
+      return this.cells.get(key) ?? EMPTY_RAY_SURFACES;
+    }
+    const variant =
+      3 * (x0 < x ? 0 : x1 > x ? 2 : 1) + (z0 < z ? 0 : z1 > z ? 2 : 1);
+    let cell = this.rayVerticalCells.get(key);
+    if (cell?.[variant]) return cell[variant]!;
+    const faces = new Set<Surface>();
+    for (
+      let cx = Math.max(x0, this.rayGridMinX);
+      cx <= Math.min(x1, this.rayGridMaxX);
+      cx++
+    )
+      for (
+        let cz = Math.max(z0, this.rayGridMinZ);
+        cz <= Math.min(z1, this.rayGridMaxZ);
+        cz++
+      ) {
+        if (diagnostics)
+          diagnostics.rayCellSourceLookups =
+            (diagnostics.rayCellSourceLookups ?? 0) + 1;
+        for (const surface of this.cells.get(`${cx},${cz}`) ?? [])
+          faces.add(surface);
+      }
+    const rows = faces.size ? Object.freeze([...faces]) : EMPTY_RAY_SURFACES;
+    // Do not retain empty probes, including sparse holes inside the footprint.
+    if (
+      faces.size &&
+      x1 >= this.rayGridMinX &&
+      x0 <= this.rayGridMaxX &&
+      z1 >= this.rayGridMinZ &&
+      z0 <= this.rayGridMaxZ
+    ) {
+      if (!cell) {
+        cell = [];
+        this.rayVerticalCells.set(key, cell);
+      }
+      cell[variant] = rows;
+    }
+    if (diagnostics)
+      diagnostics.rayCellBucketBuilds =
+        (diagnostics.rayCellBucketBuilds ?? 0) + 1;
+    return rows;
+  }
+  /** Ordinary rays cross the XZ hash with a supercover DDA. The small adjacent
+   * strip retains the legacy 0.005 discovery allowance at cell boundaries;
+   * vertical rays use one cached bucket with its original boundary fringe.
+   * Triangle predicates, legacy full-query gates and dynamic snapshots remain
+   * authoritative.
+   */
+  private queryRaySurfaces(
+    ray: THREE.Ray,
+    distance: number,
+    bounds: THREE.Box3,
+    includeNonSolid: boolean,
+  ): Surface[] {
+    if (this.queryLocalSurfaces !== WorldCollision.prototype.queryLocalSurfaces)
+      return this.queryLocalSurfaces(bounds.min, bounds.max, includeNonSolid);
+    const size = this.cellSize,
+      x0 = Math.floor(bounds.min.x / size),
+      x1 = Math.floor(bounds.max.x / size),
+      z0 = Math.floor(bounds.min.z / size),
+      z1 = Math.floor(bounds.max.z / size);
+    // Keep the old 25,000-cell admission contract, including its omission of
+    // world colliders. Drivable snapshots are appended separately by raycast.
+    if (
+      ![x0, x1, z0, z1].every(Number.isFinite) ||
+      (x1 - x0 + 1) * (z1 - z0 + 1) > 25000 ||
+      !Number.isFinite(ray.origin.y) ||
+      !Number.isFinite(ray.direction.y)
+    )
+      return this.queryLocalSurfaces(bounds.min, bounds.max, includeNonSolid);
+    const diagnostics = this.faceDiagnostics;
+    if (diagnostics) {
+      diagnostics.queryCalls = (diagnostics.queryCalls ?? 0) + 1;
+      diagnostics.localQueries = (diagnostics.localQueries ?? 0) + 1;
+      diagnostics.rayGridQueries = (diagnostics.rayGridQueries ?? 0) + 1;
+    }
+    const local = bounds.clone();
+    for (let axis = 0; axis < 3; axis++) {
+      local.min.setComponent(
+        axis,
+        Math.min(
+          local.min.getComponent(axis),
+          Math.fround(local.min.getComponent(axis)),
+        ),
+      );
+      local.max.setComponent(
+        axis,
+        Math.max(
+          local.max.getComponent(axis),
+          Math.fround(local.max.getComponent(axis)),
+        ),
+      );
+    }
+    const result = new Set<Surface>();
+    const collect = (rows: readonly Surface[]) => {
+      for (const surface of this.faceIndex.query(
+        rows,
+        local.min,
+        local.max,
+        diagnostics,
+      ))
+        if (
+          surface.enabled !== false &&
+          surface.maxY >= bounds.min.y &&
+          surface.minY <= bounds.max.y &&
+          (includeNonSolid || !/^[!>]/.test(surface.material))
+        )
+          result.add(surface);
+    };
+    const { origin, direction } = ray;
+    if (direction.x === 0 && direction.z === 0) {
+      const rows = this.verticalRayCell(
+        Math.floor(origin.x / size),
+        Math.floor(origin.z / size),
+        x0,
+        x1,
+        z0,
+        z1,
+      );
+      if (diagnostics && rows.length) {
+        diagnostics.cellVisits = (diagnostics.cellVisits ?? 0) + 1;
+        diagnostics.legacyReferences =
+          (diagnostics.legacyReferences ?? 0) + rows.length;
+      }
+      collect(rows);
+      this.appendWorldColliderSurfaces(bounds, result, includeNonSolid);
+      return [...result];
+    }
+    const visited = new Set<string>();
+    const visit = (x: number, z: number) => {
+      if (
+        x < x0 ||
+        x > x1 ||
+        z < z0 ||
+        z > z1 ||
+        x < this.rayGridMinX ||
+        x > this.rayGridMaxX ||
+        z < this.rayGridMinZ ||
+        z > this.rayGridMaxZ
+      )
+        return;
+      const key = `${x},${z}`;
+      if (visited.has(key)) return;
+      visited.add(key);
+      if (diagnostics)
+        diagnostics.rayCellLookups = (diagnostics.rayCellLookups ?? 0) + 1;
+      const cell = this.cells.get(key);
+      if (!cell) return;
+      if (diagnostics) {
+        diagnostics.cellVisits = (diagnostics.cellVisits ?? 0) + 1;
+        diagnostics.legacyReferences =
+          (diagnostics.legacyReferences ?? 0) + cell.length;
+      }
+      collect(cell);
+    };
+    if (this.cells.size) {
+      let enter = 0,
+        exit = distance;
+      // Clip against the current published grid footprint, padded by one cell
+      // for boundary discovery. Stale retired extents only add empty lookups.
+      for (const axis of [0, 2]) {
+        const start = origin.getComponent(axis),
+          delta = direction.getComponent(axis),
+          low = ((axis === 0 ? this.rayGridMinX : this.rayGridMinZ) - 1) * size,
+          high =
+            ((axis === 0 ? this.rayGridMaxX : this.rayGridMaxZ) + 2) * size;
+        if (delta === 0) {
+          if (start < low || start > high) exit = -1;
+        } else {
+          const a = (low - start) / delta,
+            b = (high - start) / delta;
+          enter = Math.max(enter, Math.min(a, b));
+          exit = Math.min(exit, Math.max(a, b));
+        }
+      }
+      if (enter <= exit) {
+        let x = Math.floor((origin.x + direction.x * enter) / size),
+          z = Math.floor((origin.z + direction.z * enter) / size);
+        const stepX = Math.sign(direction.x),
+          stepZ = Math.sign(direction.z),
+          deltaX = stepX === 0 ? Infinity : size / Math.abs(direction.x),
+          deltaZ = stepZ === 0 ? Infinity : size / Math.abs(direction.z);
+        let nextX =
+            stepX === 0
+              ? Infinity
+              : ((x + (stepX > 0 ? 1 : 0)) * size - origin.x) / direction.x,
+          nextZ =
+            stepZ === 0
+              ? Infinity
+              : ((z + (stepZ > 0 ? 1 : 0)) * size - origin.z) / direction.z;
+        // The legacy query limits each axis to <=25,000 cells. This bound also
+        // makes exceptional floating arithmetic terminate with a safe fallback.
+        for (let budget = x1 - x0 + z1 - z0 + 8; budget > 0; budget--) {
+          for (let dx = -1; dx <= 1; dx++)
+            for (let dz = -1; dz <= 1; dz++) visit(x + dx, z + dz);
+          const next = Math.min(nextX, nextZ);
+          if (next > exit) break;
+          if (nextX === next) {
+            x += stepX;
+            nextX += deltaX;
+          }
+          if (nextZ === next) {
+            z += stepZ;
+            nextZ += deltaZ;
+          }
+          if (budget === 1)
+            return this.queryLocalSurfaces(
+              bounds.min,
+              bounds.max,
+              includeNonSolid,
+            );
+        }
+      }
+    }
+    // Legacy Set insertion is X-major/Z-major, then ACT/face order inside the
+    // first cell containing a face. Ray direction and first crossed cell must
+    // not change exact-distance tie winners, including faces spanning cells.
+    const groups = new Map<
+      string,
+      { x: number; z: number; faces: Set<Surface> }
+    >();
+    for (const surface of result) {
+      const first = this.raySurfaceCells.get(surface)!,
+        x = Math.max(x0, first.x),
+        z = Math.max(z0, first.z),
+        key = `${x},${z}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = { x, z, faces: new Set() };
+        groups.set(key, group);
+      }
+      group.faces.add(surface);
+    }
+    const orderedResult = new Set<Surface>();
+    // Scan each first legacy cell once. In particular a dense cell costs O(N),
+    // rather than indexOf(surface) for every candidate in the same array.
+    for (const group of [...groups.values()].sort(
+      (a, b) => a.x - b.x || a.z - b.z,
+    ))
+      for (const surface of this.cells.get(`${group.x},${group.z}`)!)
+        if (group.faces.has(surface)) orderedResult.add(surface);
+    this.appendWorldColliderSurfaces(bounds, orderedResult, includeNonSolid);
+    return [...orderedResult];
   }
   /** Material modifier indices are authored by the selected track. Volume
    * overrides are per body, never a mutation of shared triangle state. */
@@ -2114,7 +2420,7 @@ export class WorldCollision {
     const point = new THREE.Vector3();
     let best = miss;
     for (const face of [
-      ...this.queryLocalSurfaces(bounds.min, bounds.max, true),
+      ...this.queryRaySurfaces(ray, origin.y + 100, bounds, true),
       ...this.dynamicSurfaces(bounds),
     ]) {
       if (face.enabled === false || /^[!>]/.test(face.material)) continue;
@@ -2168,7 +2474,7 @@ export class WorldCollision {
     for (const surface of [
       ...(nativeWheel
         ? this.querySurfaces(bounds.min, bounds.max, includeNonSolid)
-        : this.queryLocalSurfaces(bounds.min, bounds.max, includeNonSolid)),
+        : this.queryRaySurfaces(ray, maxDistance, bounds, includeNonSolid)),
       ...this.dynamicSurfaces(bounds),
     ]) {
       if (!nativeWheel && this.faceDiagnostics)

@@ -200,3 +200,19 @@ Source masks, object flag4, symmetric parent exclusions and sensible-only
 WIRE/SPHERE common-bound dispatch are integrated. Existing24 attempts, return1
 on exhausted fallback, volume reset and route robustness choices have integration
 checks. See [implementation, evidence and explicit bounds limitation](ai02-production-integration.md).
+
+## PERF-29 placement and ground queries
+
+The production placement adapter can resolve the native repeated lower ray
+once per synchronous alignment. After a miss it uses the native count of 21
+in the Float32 fraction. Stateful callbacks retain the original iteration
+order. Production attempts now make two or three world queries, including
+when all 24 placement attempts fail.
+
+Placement compares the native Float32 bounds before transforming other hulls.
+A rejected root's children remain eligible. The world ray traverses crossed
+XZ grid cells with a boundary allowance and retains legacy face order on
+distance ties. Vertical probes read one cell, with cached neighboring faces
+at cell boundaries for numerical parity. In the 20-by-20 regression the
+diagonal ray visits 94 occupied cells and tests 188 triangles, down from
+400 and 800 respectively. These counts describe the fixture.

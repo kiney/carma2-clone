@@ -1,14 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Group, Quaternion, Vector3 } from "three";
+import { Group, Matrix4, Quaternion, Vector3 } from "three";
 import { VehicleSimulation } from "../src/physics/simulation.ts";
 import { buildBoxHull } from "../src/physics/box-hull.ts";
 import { buildWireHull } from "../src/physics/wire-hull.ts";
 import {
   placementHullsOverlap,
+  hullsBounds,
   transformHull,
 } from "../src/physics/geometry.ts";
 import { DEFAULT_SURFACE } from "../src/physics/surfaces.ts";
+import { sealCollisionHulls } from "../src/physics/immutable-hulls.ts";
+import { nativeNonCarReclaimBounds } from "../src/physics/noncar-reclaim.ts";
 
 const v = (x = 0, y = 0, z = 0) => new Vector3(x, y, z);
 function body(x = 0) {
@@ -296,4 +299,169 @@ test("rotated target uses source physical AABB padding rather than local plane-e
     -1,
     "native stationary physical bounds reject this candidate before local edge tests",
   );
+});
+
+test("placement rejects distant bodies before common-shape construction or vertex transforms", (t) => {
+  const { sim, car } = fixture(t);
+  const prop = body(100);
+  for (const vertex of prop.hulls[0].vertices)
+    vertex.clone = () =>
+      assert.fail("distant collision vertices must not transform");
+  register(sim, prop);
+  const sphere = body(-100);
+  sphere.kind = "pedestrian-bone";
+  sphere.hulls = [];
+  sphere.shape = {
+    type: "SPHERE",
+    bounds: { min: [-0.2, -0.2, -0.2], max: [0.2, 0.2, 0.2] },
+    center: [0, 0, 0],
+    radius: 0.2,
+  };
+  register(sim, sphere);
+  const original = sim.sensiblePlaceHulls.bind(sim);
+  const constructed = [];
+  sim.sensiblePlaceHulls = (source) => {
+    constructed.push(source);
+    return original(source);
+  };
+  assert.equal(sim.testCarPlacement(car), -1);
+  assert.deepEqual(constructed, [car]);
+});
+
+test("placement still visits nearby children of spatially rejected registered roots", (t) => {
+  const { sim, car } = fixture(t);
+  const parent = body(100),
+    child = body();
+  register(sim, parent);
+  child.joint = { parent };
+  sim.debris.push(child);
+  assert.equal(sim.testCarPlacement(car), 0);
+});
+
+test("placement does not inspect attachment lists before an obstructing root", (t) => {
+  const { sim, car } = fixture(t);
+  register(sim, body());
+  const debris = sim.debris;
+  let reads = 0;
+  Object.defineProperty(sim, "debris", {
+    configurable: true,
+    get() {
+      reads++;
+      return debris;
+    },
+  });
+  try {
+    assert.equal(sim.testCarPlacement(car), 0);
+    assert.equal(reads, 0);
+  } finally {
+    Object.defineProperty(sim, "debris", {
+      configurable: true,
+      writable: true,
+      value: debris,
+    });
+  }
+});
+
+test("placement caches only sealed local bounds and observes shape replacement and mutable edits", (t) => {
+  const { sim, car } = fixture(t);
+  const prop = body(5);
+  const vertices = prop.hulls[0].vertices;
+  let scans = 0;
+  vertices[Symbol.iterator] = function () {
+    scans++;
+    return Array.prototype.values.call(this);
+  };
+  sealCollisionHulls(prop.hulls);
+  scans = 0;
+  register(sim, prop);
+  assert.equal(sim.testCarPlacement(car), -1);
+  assert.equal(sim.testCarPlacement(car), -1);
+  assert.equal(
+    scans,
+    1,
+    "sealed distant geometry is scanned once across retries",
+  );
+  prop.hulls = sealCollisionHulls([
+    buildBoxHull(v(-5.1, -0.1, -0.1), v(-4.9, 0.1, 0.1)),
+  ]);
+  assert.equal(
+    sim.testCarPlacement(car),
+    0,
+    "replacement shape invalidates cached bounds",
+  );
+
+  prop.hulls = body().hulls;
+  assert.equal(sim.testCarPlacement(car), -1);
+  // Keep the array and hull identities, as an unsealed crush adapter can.
+  Object.assign(
+    prop.hulls[0],
+    buildBoxHull(v(-5.1, -0.1, -0.1), v(-4.9, 0.1, 0.1)),
+  );
+  assert.equal(
+    sim.testCarPlacement(car),
+    0,
+    "unsealed geometry is never retained by identity",
+  );
+});
+
+test("placement prefilter agrees with exhaustive native bounds at rotated offsets and Float32 scales", (t) => {
+  const { sim, car } = fixture(t);
+  const prop = body();
+  prop.hulls = [buildBoxHull(v(3.2, -0.1, -0.2), v(3.4, 0.1, 0.2))];
+  // Collision geometry can be far from the actor origin and its COM. Neither
+  // the original actor radius nor COM distance is a certified placement bound.
+  prop.properties.centerOfMass.set(200, -300, 100);
+  register(sim, prop);
+  const nativeBounds = (source) =>
+    nativeNonCarReclaimBounds(
+      hullsBounds(source.hulls),
+      new Matrix4().compose(
+        source.state.position,
+        source.state.orientation,
+        v(1, 1, 1),
+      ),
+      new Matrix4(),
+    );
+  for (const scale of [-(2 ** 24), 0, 2 ** 24])
+    for (const angle of [0, 0.53, Math.PI / 2])
+      for (const gap of [0.001, 0.206, 10]) {
+        car.state.position.set(scale, 0, 0);
+        prop.state.orientation.setFromAxisAngle(v(0, 1, 0), angle);
+        const offset = v(3.3, 0, 0).applyQuaternion(prop.state.orientation);
+        prop.state.position.set(scale + gap - offset.x, 0, -offset.z);
+        const candidate = nativeBounds(car),
+          other = nativeBounds(prop);
+        for (let axis = 0; axis < 3; axis++) {
+          other.min.setComponent(
+            axis,
+            Math.fround(other.min.getComponent(axis) - 0.0025),
+          );
+          other.max.setComponent(
+            axis,
+            Math.fround(other.max.getComponent(axis) + 0.0025),
+          );
+        }
+        // The reference transforms every eligible body, as the original query
+        // did, independently of whether its prepared bounds overlap.
+        const originalHull = transformHull(
+          prop.hulls[0],
+          prop.state.position,
+          prop.state.orientation,
+        );
+        const queryHull = transformHull(
+          car.hulls[0],
+          car.state.position,
+          car.state.orientation,
+        );
+        const expected =
+          candidate.intersectsBox(other) &&
+          placementHullsOverlap(queryHull, originalHull)
+            ? 0
+            : -1;
+        assert.equal(
+          sim.testCarPlacement(car),
+          expected,
+          `scale=${scale}, angle=${angle}, gap=${gap}`,
+        );
+      }
 });
