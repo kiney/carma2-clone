@@ -209,3 +209,87 @@ test("localized envelopes exclude a clear distant pool while retaining finite fe
       ),
   );
 });
+
+test("oblique deformed many-face hulls retain a finite plane certificate", () => {
+  const points = [];
+  const spin = new Quaternion().setFromAxisAngle(v(1, 2, 3).normalize(), 0.7);
+  for (let i = 0; i < 32; i++) {
+    const y = 1 - (2 * (i + 0.5)) / 32,
+      r = Math.sqrt(1 - y * y),
+      angle = i * 2.399963229728653;
+    points.push(
+      v(2 * r * Math.cos(angle), y * 0.6, r * Math.sin(angle)).applyQuaternion(
+        spin,
+      ),
+    );
+  }
+  const hull = buildHull(points),
+    old = transformed(hull, -0.02),
+    next = transformed(hull, 0.08, v(0.2));
+  assert.ok(hull.faces.length > 24);
+  const envelope = worldFaceSweepEnvelope(old, next);
+  assert.ok(envelope);
+  for (const point of [...old.vertices, ...next.vertices])
+    assert.ok(envelope.containsPoint(point));
+  assert.ok(envelope.max.x < 6);
+});
+
+test("stock and deformed original car plane volumes receive finite certificates", async (t) => {
+  const { readFile } = await import("node:fs/promises");
+  const { parseTwt } = await import("../server/assets.mjs");
+  const { parseCarMechanics } = await import("../src/mechanics.ts");
+  const { buildBoxHull } = await import("../src/physics/box-hull.ts");
+  let checked = 0;
+  for (const name of ["EAGLE3", "VLAD3", "bigdump"]) {
+    let buffer;
+    try {
+      buffer = await readFile(
+        new URL(`../carma2_orig/data/CARS/${name}.TWT`, import.meta.url),
+      );
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        t.skip("Original assets absent");
+        return;
+      }
+      throw error;
+    }
+    const file = parseTwt(buffer).entries.find(
+      (entry) => entry.name.toLowerCase() === `${name}.txt`.toLowerCase(),
+    );
+    assert.ok(file);
+    const mechanics = parseCarMechanics(
+      buffer.subarray(file.offset, file.offset + file.size).toString("latin1"),
+    );
+    for (const shape of mechanics.shapes) {
+      if (shape.kind !== "box" && shape.kind !== "polyhedron") continue;
+      const hull =
+        shape.kind === "box"
+          ? buildBoxHull(v(...shape.bounds.min), v(...shape.bounds.max))
+          : buildHull(shape.vertices.map((point) => v(...point)));
+      // Independent oblique compression/shear models a fresh crush/split hull;
+      // plane coefficients are reconstructed by the same native-order builder.
+      const deformed = buildHull(
+        hull.vertices.map((point) =>
+          v(
+            point.x * 0.8 + point.y * 0.11,
+            point.y * 0.9 + point.z * 0.04,
+            point.z * 0.95 - point.x * 0.06,
+          ),
+        ),
+      );
+      for (const source of [hull, deformed]) {
+        const old = transformed(source, -0.1),
+          next = transformed(source, 0.15, v(0.3));
+        const envelope = worldFaceSweepEnvelope(old, next);
+        assert.ok(envelope, `${name}: ${source.faces.length} faces`);
+        for (const point of [...old.vertices, ...next.vertices])
+          assert.ok(envelope.containsPoint(point));
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked >= 6);
+  t.diagnostic(
+    `${checked} stock/deformed original shape certificates accepted`,
+  );
+});

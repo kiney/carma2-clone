@@ -103,10 +103,11 @@ const runCases = async () => {
       )?.value;
     return {
       stockTrack: findTrack(/NICE BEAVER/i),
+      // This collision fixture requires an authored rival on the grid.
       advancedTrack: tracks.find(
         (option) =>
           /^adv_data\//i.test(option.value) &&
-          /carrier_mission\.txt$/i.test(option.value),
+          /carrier2\.txt$/i.test(option.value),
       )?.value,
       eagle3: findStockCar(/(?:^|[/\\])EAGLE3\.TXT|EAGLE\s*3/i),
       buggy: findStockCar(/(?:^|[/\\])BUGGY\.TXT|\bBUGGY\b/i),

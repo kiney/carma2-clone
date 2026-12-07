@@ -158,3 +158,18 @@ discarded as a rendering smoke check and repeated without render overrides on
 the production server. The isolated automated captures were unaffected.
 Owned browsers/servers are closed after validation. Original
 assets and generated reports remain excluded from source and the build.
+
+## PERF-31 deformed hulls and edge queries
+
+The world sweep now proposes six plane bounds with a bounded active-set search.
+Interval arithmetic validates each proposal against the original plane
+predicate. If a direction cannot be certified, the query falls back to the
+broader world scan. This avoids enumerating face triples when a crash produces
+a new hull. Tests exercise open and nearly parallel planes, a deformed 60-face
+hull, and original and deformed shapes from Eagle3, Vlad3 and Big Dump.
+
+Edge queries use per-node edge lengths, relative positions and motion to bound
+the separation the numerical moving-edge solver can accept. This includes the
+solver's linear branch that drops a small quadratic coefficient. In the
+80-edge regression with a 200-unit sweep, visited edges drop from 15 to 5 and
+candidates from 13 to 1. The accepted edge and its authored index are identical.

@@ -3,9 +3,10 @@ id: TASK-146
 title: >-
   [P1] PERF-31: Replace O(F^3) certifiedRadius and fix cubic EdgeFeatureIndex
   padding collapse
-status: next
+status: done
 assignee: []
 created_date: '2026-12-06 23:45'
+updated_date: '2026-12-07 00:28'
 labels:
   - PERF-31
   - priority-1
@@ -46,9 +47,9 @@ Scope and constraints:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 worldFaceSweepEnvelope no longer runs O(F^3) triple loops with Vector3 clones on newly deformed/split car hulls and no longer uses BigInt DataView allocations in the per-step hot path, while remaining strictly conservative.
-- [ ] #2 EdgeFeatureIndex.query eliminates per-edge closure allocations and prevents BVH pruning collapse at moderate/large extents while preserving 100% recall on all edge-feature-index and collision tests.
-- [ ] #3 tests/world-face-envelope.test.mjs, tests/edge-feature-index.test.mjs, tests/world-local-faces.test.mjs, full npm test, and npm run build pass without regressions.
+- [x] #1 worldFaceSweepEnvelope no longer runs O(F^3) triple loops with Vector3 clones on newly deformed/split car hulls and no longer uses BigInt DataView allocations in the per-step hot path, while remaining strictly conservative.
+- [x] #2 EdgeFeatureIndex.query eliminates per-edge closure allocations and prevents BVH pruning collapse at moderate/large extents while preserving 100% recall on all edge-feature-index and collision tests.
+- [x] #3 tests/world-face-envelope.test.mjs, tests/edge-feature-index.test.mjs, tests/world-local-faces.test.mjs, full npm test, and npm run build pass without regressions.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -67,3 +68,9 @@ Scope and constraints:
    - Allow caching EdgeFeatureIndex for sealed/versioned hulls without re-checking Object.isFrozen on every vertex/edge every call.
 4. Run tests/world-face-envelope.test.mjs, tests/edge-feature-index.test.mjs, tests/world-local-faces.test.mjs, tests/moving-edge-kernel.test.mjs, npm test, and npm run build.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Bounded active-set proposals and independent interval verification replace face-triple enumeration. The old endpoint box diagonal bounds recovery edge lengths; immutable edge topology shares its validation across transforms. Edge indices use a motion-derived allowance, iterative traversal and mutation-aware caches. Six original and deformed hull certificates passed across three cars. In the 80-edge fixture, 5 edges were visited and one candidate retained. The isolated full run passed 3812 tests with one skip; the combined checkout also passed the four-car Chromium crash matrix and production build. One separate combined run timed out during Vite HMR teardown. The Advanced crash fixture uses Carrier2 because the Carrier mission has no physical rival.
+<!-- SECTION:NOTES:END -->

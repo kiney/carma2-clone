@@ -1,24 +1,21 @@
 import { Box3 } from "three";
-import { hullBounds, type CollisionHull } from "./geometry";
+import type { CollisionHull } from "./geometry";
 
 const ENDPOINT_SLACK = 0.005;
 const PLANE_SLACK = 1e-5;
-const radiusCache = new WeakMap<
-  CollisionHull,
-  { planes: number[]; radius: number | null }
->();
-const bits = new DataView(new ArrayBuffer(8));
+interface RadiusCache {
+  planes: number[];
+  immutable: boolean;
+  radius: number | null;
+}
+const radiusCache = new WeakMap<CollisionHull, RadiusCache>();
 
-/** Directed rounding validates the certificate, independently of the solve
- * that proposed its weights. No accurately inverted plane triple is assumed. */
+// Four epsilon units cover one correctly rounded scalar operation, including
+// subnormals. Unlike a relative multiplication this also rounds outward for
+// negative values. Overflow deliberately invalidates the envelope.
 function upward(value: number): number {
-  if (value === Infinity) return value;
   if (!Number.isFinite(value)) return Infinity;
-  if (value === 0) return Number.MIN_VALUE;
-  bits.setFloat64(0, value);
-  const word = bits.getBigUint64(0);
-  bits.setBigUint64(0, word + (value > 0 ? 1n : -1n));
-  return bits.getFloat64(0);
+  return value + Math.abs(value) * (4 * Number.EPSILON) + Number.MIN_VALUE;
 }
 function downward(value: number): number {
   return -upward(-value);
@@ -30,20 +27,161 @@ function add(a: Interval, b: Interval): Interval {
 function multiply(a: Interval, positive: number): Interval {
   return [downward(a[0] * positive), upward(a[1] * positive)];
 }
+function hypotUpper3(x: number, y: number, z: number): number {
+  return upward(
+    Math.sqrt(upward(upward(upward(x * x) + upward(y * y)) + upward(z * z))),
+  );
+}
 function hypotUpper(values: readonly number[]): number {
-  let square = 0;
-  for (const value of values) square = upward(square + upward(value * value));
-  return upward(Math.sqrt(square));
+  return hypotUpper3(values[0], values[1], values[2]);
+}
+function finite3(point: { x: number; y: number; z: number }): boolean {
+  return (
+    Number.isFinite(point.x) &&
+    Number.isFinite(point.y) &&
+    Number.isFinite(point.z)
+  );
+}
+// Rigid transforms share the local edge table even though their vertex arrays
+// are new. Cache only the largest referenced index in immutable topology.
+const maxEdgeIndices = new WeakMap<CollisionHull["edges"], number>();
+function validEdgeIndices(hull: CollisionHull): boolean {
+  const edges = hull.edges;
+  let largest = maxEdgeIndices.get(edges);
+  if (largest === undefined) {
+    largest = -1;
+    for (const [a, b] of edges) {
+      if (!Number.isInteger(a) || a < 0 || !Number.isInteger(b) || b < 0)
+        return false;
+      largest = Math.max(largest, a, b);
+    }
+    if (Object.isFrozen(edges) && edges.every(Object.isFrozen))
+      maxEdgeIndices.set(edges, largest);
+  }
+  return largest < hull.vertices.length;
 }
 
 interface Certificate {
-  indices: [number, number, number];
-  weights: [number, number, number];
-  score: number;
+  indices: number[];
+  weights: number[];
+}
+
+/** Fixed-size nonnegative least-squares active set. Each proposal scans the
+ * normals once, then solves at most four three-variable systems. This is only
+ * a certificate proposal: interval validation below, not convergence or hull
+ * topology/vertices, establishes the radius. Difficult cones fall back safely.
+ */
+function proposeCertificate(
+  hull: CollisionHull,
+  axis: number,
+  sign: number,
+): Certificate | undefined {
+  const tx = axis === 0 ? sign : 0,
+    ty = axis === 1 ? sign : 0,
+    tz = axis === 2 ? sign : 0;
+  let active: Certificate = { indices: [], weights: [] },
+    rx = tx,
+    ry = ty,
+    rz = tz,
+    error = 1;
+  for (let iteration = 0; iteration < 24; iteration++) {
+    let candidate = -1,
+      improvement = 0;
+    for (let i = 0; i < hull.faces.length; i++) {
+      if (active.indices.includes(i)) continue;
+      const n = hull.faces[i].normal,
+        length = Math.hypot(n.x, n.y, n.z),
+        score = (rx * n.x + ry * n.y + rz * n.z) / length;
+      if (score > improvement) {
+        improvement = score;
+        candidate = i;
+      }
+    }
+    if (candidate < 0) break;
+    const pool = [...active.indices, candidate];
+    let best = active,
+      bestError = error,
+      bestX = rx,
+      bestY = ry,
+      bestZ = rz;
+    // There are at most four active candidates; no face-triple enumeration.
+    for (let mask = 1; mask < 1 << pool.length; mask++) {
+      const indices = pool.filter((_, i) => mask & (1 << i));
+      if (indices.length > 3) continue;
+      const a = hull.faces[indices[0]].normal;
+      let weights: number[];
+      if (indices.length === 1) {
+        weights = [(tx * a.x + ty * a.y + tz * a.z) / a.lengthSq()];
+      } else {
+        const b = hull.faces[indices[1]].normal,
+          abx = a.y * b.z - a.z * b.y,
+          aby = a.z * b.x - a.x * b.z,
+          abz = a.x * b.y - a.y * b.x;
+        if (indices.length === 2) {
+          const square = abx * abx + aby * aby + abz * abz;
+          if (!(square > 0)) continue;
+          weights = [
+            ((ty * b.z - tz * b.y) * abx +
+              (tz * b.x - tx * b.z) * aby +
+              (tx * b.y - ty * b.x) * abz) /
+              square,
+            ((a.y * tz - a.z * ty) * abx +
+              (a.z * tx - a.x * tz) * aby +
+              (a.x * ty - a.y * tx) * abz) /
+              square,
+          ];
+        } else {
+          const c = hull.faces[indices[2]].normal,
+            bcx = b.y * c.z - b.z * c.y,
+            bcy = b.z * c.x - b.x * c.z,
+            bcz = b.x * c.y - b.y * c.x,
+            cax = c.y * a.z - c.z * a.y,
+            cay = c.z * a.x - c.x * a.z,
+            caz = c.x * a.y - c.y * a.x,
+            determinant = a.x * bcx + a.y * bcy + a.z * bcz;
+          if (!Number.isFinite(determinant) || determinant === 0) continue;
+          weights = [
+            (tx * bcx + ty * bcy + tz * bcz) / determinant,
+            (tx * cax + ty * cay + tz * caz) / determinant,
+            (tx * abx + ty * aby + tz * abz) / determinant,
+          ];
+        }
+      }
+      if (!weights.every((weight) => Number.isFinite(weight) && weight >= 0))
+        continue;
+      let x = tx,
+        y = ty,
+        z = tz;
+      for (let i = 0; i < indices.length; i++) {
+        const n = hull.faces[indices[i]].normal,
+          weight = weights[i];
+        x -= weight * n.x;
+        y -= weight * n.y;
+        z -= weight * n.z;
+      }
+      const proposedError = x * x + y * y + z * z;
+      if (proposedError < bestError) {
+        best = { indices, weights };
+        bestError = proposedError;
+        bestX = x;
+        bestY = y;
+        bestZ = z;
+      }
+    }
+    if (best === active) break;
+    active = best;
+    error = bestError;
+    rx = bestX;
+    ry = bestY;
+    rz = bestZ;
+    if (error <= 1e-24) break;
+  }
+  return active.indices.length ? active : undefined;
 }
 
 function certifiedRadius(hull: CollisionHull): number | null {
   const cached = radiusCache.get(hull);
+  if (cached?.immutable) return cached.radius;
   if (cached && cached.planes.length === hull.faces.length * 4) {
     let unchanged = true;
     for (let i = 0; i < hull.faces.length; i++) {
@@ -67,49 +205,24 @@ function certifiedRadius(hull: CollisionHull): number | null {
     face.constant,
   ]);
   const remember = (radius: number | null) => {
-    radiusCache.set(hull, { planes, radius });
+    radiusCache.set(hull, {
+      planes,
+      radius,
+      immutable:
+        Object.isFrozen(hull) &&
+        Object.isFrozen(hull.faces) &&
+        hull.faces.every(
+          (face) => Object.isFrozen(face) && Object.isFrozen(face.normal),
+        ),
+    });
     return radius;
   };
   if (!planes.every(Number.isFinite)) return remember(null);
-  const certificates: (Certificate | undefined)[] = Array(6).fill(undefined);
-  // In three dimensions, a bounded plane volume has a nonnegative dual
-  // certificate using at most three normals for each signed coordinate axis.
-  // Nonnegative computed weights are sufficient; interval validation below
-  // accounts for any residual of the proposed inverse.
-  for (let a = 0; a < hull.faces.length; a++)
-    for (let b = a + 1; b < hull.faces.length; b++)
-      for (let c = b + 1; c < hull.faces.length; c++) {
-        const na = hull.faces[a].normal,
-          nb = hull.faces[b].normal,
-          nc = hull.faces[c].normal;
-        const bc = nb.clone().cross(nc),
-          ca = nc.clone().cross(na),
-          ab = na.clone().cross(nb),
-          determinant = na.dot(bc);
-        if (!Number.isFinite(determinant) || determinant === 0) continue;
-        for (let axis = 0; axis < 3; axis++)
-          for (const sign of [1, -1]) {
-            const weights: [number, number, number] = [
-              (sign * bc.getComponent(axis)) / determinant,
-              (sign * ca.getComponent(axis)) / determinant,
-              (sign * ab.getComponent(axis)) / determinant,
-            ];
-            if (
-              !weights.every((weight) => Number.isFinite(weight) && weight >= 0)
-            )
-              continue;
-            const score =
-              weights[0] * (hull.faces[a].constant + PLANE_SLACK) +
-              weights[1] * (hull.faces[b].constant + PLANE_SLACK) +
-              weights[2] * (hull.faces[c].constant + PLANE_SLACK);
-            const slot = 2 * axis + (sign < 0 ? 1 : 0);
-            if (
-              Number.isFinite(score) &&
-              (!certificates[slot] || score < certificates[slot]!.score)
-            )
-              certificates[slot] = { indices: [a, b, c], weights, score };
-          }
-      }
+  const certificates: (Certificate | undefined)[] = [];
+  for (let axis = 0; axis < 3; axis++) {
+    certificates.push(proposeCertificate(hull, axis, 1));
+    certificates.push(proposeCertificate(hull, axis, -1));
+  }
   if (certificates.some((certificate) => !certificate)) return remember(null);
   const bounds = [0, 0, 0],
     errors = [0, 0, 0];
@@ -122,7 +235,7 @@ function certifiedRadius(hull: CollisionHull): number | null {
       [0, 0],
     ];
     let predicateError = 0;
-    for (let term = 0; term < 3; term++) {
+    for (let term = 0; term < certificate.indices.length; term++) {
       const face = hull.faces[certificate.indices[term]],
         weight = certificate.weights[term];
       if (weight === 0) continue;
@@ -136,7 +249,11 @@ function certifiedRadius(hull: CollisionHull): number | null {
       bound = add(bound, multiply(constant, weight));
       predicateError = upward(
         predicateError +
-          upward(weight * arithmetic * hypotUpper(face.normal.toArray())),
+          upward(
+            weight *
+              arithmetic *
+              hypotUpper([face.normal.x, face.normal.y, face.normal.z]),
+          ),
       );
       for (let axis = 0; axis < 3; axis++) {
         const component = face.normal.getComponent(axis);
@@ -176,31 +293,37 @@ export function worldFaceSweepEnvelope(
   old: CollisionHull,
   next: CollisionHull,
 ): Box3 | null {
-  const endpoints = hullBounds(old).union(hullBounds(next));
-  if (
-    endpoints.isEmpty() ||
-    ![...endpoints.min.toArray(), ...endpoints.max.toArray()].every(
-      Number.isFinite,
-    )
-  )
-    return null;
-  let longestEdge = 0;
-  for (const [a, b] of old.edges) {
-    if (!old.vertices[a] || !old.vertices[b]) return null;
-    longestEdge = Math.max(
-      longestEdge,
-      old.vertices[a].distanceTo(old.vertices[b]),
-    );
+  const endpoints = new Box3();
+  for (const vertex of old.vertices) {
+    if (!finite3(vertex)) return null;
+    endpoints.expandByPoint(vertex);
+  }
+  if (endpoints.isEmpty() || !validEdgeIndices(old)) return null;
+  // Every old edge fits inside this box. Its diagonal gives a conservative
+  // recovery allowance without measuring every edge on every transformed hull.
+  const edgeBound = hypotUpper3(
+    endpoints.max.x - endpoints.min.x,
+    endpoints.max.y - endpoints.min.y,
+    endpoints.max.z - endpoints.min.z,
+  );
+  if (!Number.isFinite(edgeBound)) return null;
+  for (const vertex of next.vertices) {
+    if (!finite3(vertex)) return null;
+    endpoints.expandByPoint(vertex);
   }
   const magnitude = Math.max(
     1,
-    ...endpoints.min.toArray().map(Math.abs),
-    ...endpoints.max.toArray().map(Math.abs),
+    Math.abs(endpoints.min.x),
+    Math.abs(endpoints.min.y),
+    Math.abs(endpoints.min.z),
+    Math.abs(endpoints.max.x),
+    Math.abs(endpoints.max.y),
+    Math.abs(endpoints.max.z),
   );
   // Recovery's clamped Float32 fraction stays in [0,1], but its plane residual
   // can grow by a half-ULP of that fraction times the old edge length.
   const allowance = upward(
-    ENDPOINT_SLACK + longestEdge * 2 ** -24 + 128 * Number.EPSILON * magnitude,
+    ENDPOINT_SLACK + edgeBound * 2 ** -24 + 128 * Number.EPSILON * magnitude,
   );
   endpoints.expandByScalar(allowance);
   const local = old.localHull;
@@ -211,12 +334,12 @@ export function worldFaceSweepEnvelope(
   const q0 = old.orientation,
     q1 = next.orientation;
   if (
-    ![
-      ...old.position.toArray(),
-      ...next.position.toArray(),
-      ...q0.toArray(),
-      ...q1.toArray(),
-    ].every(Number.isFinite)
+    !finite3(old.position) ||
+    !finite3(next.position) ||
+    !finite3(q0) ||
+    !finite3(q1) ||
+    !Number.isFinite(q0.w) ||
+    !Number.isFinite(q1.w)
   )
     return null;
   const norm0 = q0.lengthSq(),
@@ -243,7 +366,11 @@ export function worldFaceSweepEnvelope(
   const sine = upward(
       upward(Math.sqrt(upward(1 - downward(cosine * cosine)))) + matrixError,
     ),
-    distance = hypotUpper(next.position.clone().sub(old.position).toArray()),
+    distance = hypotUpper3(
+      next.position.x - old.position.x,
+      next.position.y - old.position.y,
+      next.position.z - old.position.z,
+    ),
     reach = upward(
       upward(upward(radius + matrixError * magnitude) / inverseDenominator) +
         upward((0.5 * distance * sine) / inverseDenominator),
@@ -254,7 +381,8 @@ export function worldFaceSweepEnvelope(
   const rounding = 128 * Number.EPSILON * Math.max(magnitude, reach);
   if (!Number.isFinite(reach + allowance + rounding)) return null;
   const inverseEnvelope = new Box3()
-    .setFromPoints([old.position, next.position])
+    .expandByPoint(old.position)
+    .expandByPoint(next.position)
     .expandByScalar(upward(reach + allowance + rounding));
   return endpoints.union(inverseEnvelope);
 }

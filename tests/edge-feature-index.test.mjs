@@ -198,10 +198,10 @@ test("mutable source coordinates, replacement arrays and edge order rebuild live
   assert.deepEqual(getHullEdgeFeatureIndex(source).query(v(), v()), [0, 1]);
 });
 
-test("only a deeply frozen source retains its index by identity", () => {
+test("unchanged mutable sources reuse a validated index and freezing promotes identity caching", () => {
   const source = hull([v(-1), v(1)], [[0, 1]]);
   Object.freeze(source);
-  assert.notEqual(
+  assert.equal(
     getHullEdgeFeatureIndex(source),
     getHullEdgeFeatureIndex(source),
   );
@@ -230,4 +230,96 @@ test("nonfinite, invalid and uncertain edge/query bounds retain authored slots",
   assert.deepEqual(index.query(v(2e12), v(2e12)), [0, 1, 2]);
   const huge = createEdgeFeatureIndex([v(-1e308), v(1e308)], [[0, 1]]);
   assert.deepEqual(huge.query(v(), v()), [0]);
+});
+
+test("large hull extents and fast translation retain local BVH pruning", () => {
+  const vertices = [],
+    edges = [];
+  for (let i = 0; i < 80; i++) {
+    edges.push([vertices.length, vertices.length + 1]);
+    vertices.push(v(i * 5, -1), v(i * 5, 1));
+  }
+  const index = createEdgeFeatureIndex(vertices, edges),
+    counts = diagnostic();
+  const motion = [
+    v(-0.1, 0, -100),
+    v(0.1, 0, -100),
+    v(-0.1, 0, 100),
+    v(0.1, 0, 100),
+  ];
+  assert.ok(sweepMovingEdges(vertices[0], vertices[1], ...motion));
+  assert.deepEqual(index.query(...motion, counts), [0]);
+  assert.ok(counts.edgesVisited < 20, JSON.stringify(counts));
+  const swept = createEdgeFeatureIndex(
+      vertices.map((point) => point.clone().add(v(0, 0, -100))),
+      edges,
+      vertices.map((point) => point.clone().add(v(0, 0, 100))),
+    ),
+    sweptCounts = diagnostic();
+  assert.deepEqual(
+    swept.query(v(-0.1), v(0.1), undefined, undefined, sweptCounts),
+    [0],
+  );
+  assert.ok(sweptCounts.edgesVisited < 20, JSON.stringify(sweptCounts));
+});
+
+test("dropped quadratic coefficient retains a noncoplanar accepted endpoint", () => {
+  // p(t)=-(1+(delta-1)t)(1-delta*t), with delta=5e-13.
+  // The linear branch drops a, returns t=1, and accepts projected parameters
+  // even though all four moving endpoints remain strictly above the static Y.
+  const start = v(-1),
+    end = v(1),
+    delta = 5e-13;
+  const motion = [v(0, 1), v(0, 1, 1), v(0, delta), v(0, delta, 1 - delta)];
+  const accepted = sweepMovingEdges(start, end, ...motion);
+  assert.ok(accepted);
+  assert.equal(accepted.fraction, 1);
+  assert.ok(motion.every((point) => point.y > 0));
+  assert.deepEqual(
+    createEdgeFeatureIndex([start, end], [[0, 1]]).query(...motion),
+    [0],
+  );
+  assert.deepEqual(
+    createEdgeFeatureIndex(motion.slice(0, 2), [[0, 1]], motion.slice(2)).query(
+      start,
+      end,
+    ),
+    [0],
+  );
+});
+
+test("scaled, translated and nearly parallel solver acceptances retain every slot", () => {
+  for (const scale of [0.1, 1, 100])
+    for (const offset of [0, 1e8]) {
+      const vertices = [],
+        edges = [];
+      for (let i = 0; i < 24; i++) {
+        edges.push([vertices.length, vertices.length + 1]);
+        vertices.push(
+          v(-scale, i * scale, offset),
+          v(scale, i * scale, offset),
+        );
+      }
+      const index = createEdgeFeatureIndex(vertices, edges);
+      let accepted = 0;
+      for (let i = 0; i < 24; i++) {
+        const motion = [
+          v(-scale, (i - 0.02) * scale, offset - scale),
+          v(scale, (i + 0.02) * scale, offset - scale),
+          v(-scale, (i - 0.02) * scale, offset + scale),
+          v(scale, (i + 0.02) * scale, offset + scale),
+        ];
+        const candidates = new Set(index.query(...motion));
+        edges.forEach(([a, b], slot) => {
+          if (sweepMovingEdges(vertices[a], vertices[b], ...motion)) {
+            accepted++;
+            assert.ok(candidates.has(slot));
+          }
+        });
+      }
+      assert.ok(
+        accepted >= 24,
+        `${scale} / ${offset}: ${accepted} acceptances`,
+      );
+    }
 });
