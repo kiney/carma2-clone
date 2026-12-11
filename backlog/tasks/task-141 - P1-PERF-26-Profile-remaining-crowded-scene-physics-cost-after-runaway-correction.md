@@ -1,20 +1,20 @@
 ---
 id: TASK-141
 title: >-
-  [P1] PERF-26: Profile remaining crowded-scene physics cost after runaway
+  [P3] PERF-26: Profile remaining crowded-scene physics cost after runaway
   correction
 status: backlog
 assignee: []
 created_date: '2026-10-30 22:00'
-updated_date: '2026-10-30 22:14'
+updated_date: '2026-12-11 21:16'
 labels:
-  - priority-1
   - PERF-26
   - topic-performance
   - topic-physics
+  - priority-3
 dependencies: []
 priority: medium
-ordinal: 6103
+ordinal: 3190
 ---
 
 ## Description
@@ -29,3 +29,9 @@ After PED-14 prevents the reproduced shallow-seam energy explosion and repairs o
 - [ ] #2 Implement the justified dominant algorithmic improvement with meaningful collision regressions and no hidden simulation disabling.
 - [ ] #3 Brief hardware before/after validation preserves crash behavior and reports frame distribution, active bodies, GPU backend and limitations.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11. Reconcile the stale P1 title and label with the explicit demotion to medium and backlog in 7809edc. Retain the deferred general throughput scope after targeted impact work. Reuse PERF-32 through PERF-35 and PERF-41 when their existing work explains the cost. No duplicate optimization is required.
+<!-- SECTION:NOTES:END -->

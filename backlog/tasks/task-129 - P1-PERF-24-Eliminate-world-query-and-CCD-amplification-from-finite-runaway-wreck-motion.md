@@ -6,7 +6,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-10-29 13:27'
-updated_date: '2026-10-30 22:00'
+updated_date: '2026-12-11 21:16'
 labels:
   - PERF-24
   - performance
@@ -14,6 +14,7 @@ labels:
   - runaway
   - priority-3
   - topic-physics
+  - topic-performance
 dependencies: []
 references:
   - docs/screwie-runaway-car-stall.md
@@ -61,4 +62,6 @@ PERF-24 causal correction checkpoint is landed; remaining capture/lifecycle hard
 User deferred remaining work until the extreme-motion stall occurs again. Medium priority (P3), backlog. The reproduced energy-source correction stays implemented; do not resume speculative first-event capture or lifecycle hardening without a new concrete occurrence or explicit selection.
 
 New concrete occurrence (PED-14/TASK-140): Stock TIMBER pedestrian root, actual bounded contact input -> adjacent1.33-degree seam contradiction ->1647x energy, then oversized world-query amplification. Both recorded normal packets and original-world reconstructed emitters reproduce it. PED-14 fixes smooth shared-edge encounter admission with frozen procedural regressions. This does not replay the older FAIR first event or guarantee cheap handling of arbitrary pre-existing runaway velocity; remaining ordinary crowded-scene throughput is separately PERF-26.
+
+2026-12-11. Keep deferred at P3. PHY-25 corrected the distinct Junkyard attachment case. On a fresh trace with extreme motion, broad query saturation or hierarchy drift, route that case here immediately and preserve the first failing tick. A low FPS counter alone cannot establish this signature.
 <!-- SECTION:NOTES:END -->

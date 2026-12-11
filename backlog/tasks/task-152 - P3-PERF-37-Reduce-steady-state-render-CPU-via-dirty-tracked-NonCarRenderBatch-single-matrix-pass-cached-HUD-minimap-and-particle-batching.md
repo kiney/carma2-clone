@@ -7,6 +7,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-12-06 23:47'
+updated_date: '2026-12-11 21:16'
 labels:
   - PERF-37
   - priority-3
@@ -32,7 +33,7 @@ references:
   - tests/shrapnel.test.mjs
   - tests/smoke.test.mjs
 priority: medium
-ordinal: 3202
+ordinal: 3002
 ---
 
 ## Description
@@ -73,6 +74,7 @@ Scope and constraints:
 - [ ] #2 RenderPoses/prepareSceneMatrices eliminates redundant triple updateMatrixWorld(true) passes and per-frame restore allocations, and sky rendering does not traverse the full main scene graph.
 - [ ] #3 HUD writes are cached/diffed, feedbackCanvas skips clearRect when clean and inactive, and drawMap blits a cached static track offscreen canvas instead of redrawing all path edges and recomputing bounds every RAF.
 - [ ] #4 Sparks render in 1 LineSegments draw call, skidmarks batch per material, Shrapnel/Smoke eliminate per-frame matrix/indexOf churn, and all unit/browser tests plus npm run build pass.
+- [ ] #5 On high-refresh callbacks without a game frame, skip unchanged HUD, minimap, feedback canvas and NONCAR validation work. Preserve camera changes, pause/debug edits, asynchronous scene mutations and rendering. Test both a skipped callback and a real update.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -95,3 +97,9 @@ Scope and constraints:
    - Cache the resolved render vertex index in SmokeSystem.vertex() per (geometry, source.vertex) instead of running actor.traverse() + Uint32Array.indexOf() every frame.
 5. Run tests/noncar-render.test.mjs, tests/render-pose.test.mjs, tests/render-matrices.test.mjs, tests/sparks.test.mjs, tests/skidmarks.test.mjs, tests/shrapnel.test.mjs, tests/smoke.test.mjs, npm test, npm run build, and npm run test:browser.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11. Owns the former PERF-36 high-refresh display scope. BrowserGameClock.sample returns undefined under the 10 ms gate or pause. Absence of a gameplay tick alone does not establish that the scene stayed unchanged. PERF-38 owns first-use shaders and PERF-40 owns the shared glass fragment pool. Do not equate the separate 30-mesh shrapnel path with that pool.
+<!-- SECTION:NOTES:END -->

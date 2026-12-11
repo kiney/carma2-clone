@@ -2,7 +2,32 @@
 
 Backlog.md is the task source of truth. The former `TODO.md` entries have been migrated with their complete descriptions, evidence, source references, original issue IDs and numeric priorities. Use the installed `backlog` CLI from the repository root; it stores tasks in `backlog/tasks/` without committing automatically or checking remote branches.
 
-## Current implementation queue (updated 2026-10-30)
+## Impact frame-time priorities (2026-12-11)
+
+The [impact audit](../docs/impact-frame-time-audit.md) distinguishes a measured
+first-use rendering stall from repeated expensive physics ticks. The three
+selected P1 tickets are in `next`, in this board order. No implementation is in
+`wip` at triage.
+
+| Ordinal | Ticket             | Outcome |
+| ------- | ------------------ | ------- |
+| 1001    | PERF-38 / TASK-154 | Prepare spark, shrapnel and pedestrian fragment shaders before the first hit. |
+| 1002    | PERF-36 / TASK-151 | Limit catch-up between physics steps and report any lost simulation time. |
+| 1003    | PERF-39 / TASK-155 | Identify the initiating frame, amplification and recovery in real captures. |
+
+These are independent checkpoints. A new capture can change which fix comes
+first. Repeated cheap ticks should still run. A single slow tick needs investigation
+even after catch-up is bounded.
+
+P2 candidates in order are PERF-40 (glass bursts), PERF-33 (pair guards),
+PERF-41 (response refresh), PERF-35 (world queries), PERF-32 (crowds),
+PERF-42 (shape crush) and PERF-34 (solver). Select by measured phase cost.
+PERF-37 now owns skipped high-refresh HUD and NONCAR work. PERF-26 stays
+deferred at medium priority following `7809edc`. PERF-24 remains conditional
+on evidence of runaway motion. PHY-25 already corrected the recorded Junkyard
+attachment failure. PERF-01 and PERF-03 remain deferred at P5.
+
+## Historical implementation queue (2026-10-30)
 
 P1 PED-14 / TASK-140 fixes the captured TIMBER shallow-seam energy injection
 through shared-edge encounter admission. Exact contact replay and original-world

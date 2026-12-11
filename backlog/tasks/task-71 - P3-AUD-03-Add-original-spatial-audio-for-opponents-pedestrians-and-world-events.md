@@ -6,7 +6,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-10-11 15:14'
-updated_date: '2026-10-30 15:11'
+updated_date: '2026-12-11 21:16'
 labels:
   - priority-3
   - AUD-03
@@ -37,6 +37,12 @@ Integrate spatial audio for opponents, pedestrians, and world events, along with
 
 [audio.ts](../../src/audio.ts), [main.ts](../../src/main.ts)
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11 impact audit. General playOneShot requests share decoded buffers but create a source and gain per request after loading. Check delayed-decode bursts and pending/active voice counts for repeated connotations as part of spatial ownership. No measured audio stall or justification for dropping valid events yet.
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 

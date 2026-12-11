@@ -6,6 +6,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-12-06 23:45'
+updated_date: '2026-12-11 21:16'
 labels:
   - PERF-33
   - priority-2
@@ -28,7 +29,7 @@ references:
   - tests/pair-discovery.test.mjs
   - tests/body-broadphase.test.mjs
 priority: high
-ordinal: 2202
+ordinal: 2002
 ---
 
 ## Description
@@ -82,3 +83,9 @@ Scope and constraints:
    - In BodyBroadphase, avoid rebuilding the static tree when only moving bodies change, and avoid scanning all B bodies when querying a small incidentBodies set.
 5. Run tests/continuous-sat.test.mjs, tests/first-order-guard.test.mjs, tests/pair-guard.test.mjs, tests/adaptive-pair-guard.test.mjs, tests/guard-coupling.test.mjs, tests/correction-working-set.test.mjs, tests/pair-discovery.test.mjs, tests/body-broadphase.test.mjs, npm test, and npm run build.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11. First physics optimization candidate for sustained tumbling or jammed debris when pair discovery, guard intervals or revalidation dominate. Record these counts and inclusive costs on the same event. Keep fresh final trajectories on velocity, shape or ownership changes. See docs/impact-frame-time-audit.md.
+<!-- SECTION:NOTES:END -->

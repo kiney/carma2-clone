@@ -6,6 +6,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-12-06 23:45'
+updated_date: '2026-12-11 21:16'
 labels:
   - PERF-32
   - priority-2
@@ -29,7 +30,7 @@ references:
   - tests/ped-ground-cache.test.mjs
   - tests/ped-blood.test.mjs
 priority: high
-ordinal: 2201
+ordinal: 2005
 ---
 
 ## Description
@@ -93,3 +94,9 @@ Policy and constraints:
    - Pool giblet meshes instead of allocating/destroying THREE.Mesh on every burst.
 6. Run pedestrian unit tests, npm test, npm run build, and a short browser verification on Timber! checking ped counts, hits, severing, awards, and frame time.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11. Separate cold population activation from repeat crowded play. The current Stock crash probe measured a 97.9 ms pedestrian update early in one run and a 3.2 ms median. Check admission and retained grounding before changing passive collision ownership. First visible fragment shader work belongs to PERF-38.
+<!-- SECTION:NOTES:END -->

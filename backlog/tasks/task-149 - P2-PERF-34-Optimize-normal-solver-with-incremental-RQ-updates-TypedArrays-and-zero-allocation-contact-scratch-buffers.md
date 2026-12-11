@@ -6,6 +6,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-12-06 23:46'
+updated_date: '2026-12-11 21:16'
 labels:
   - PERF-34
   - priority-2
@@ -21,7 +22,7 @@ references:
   - tests/contact.test.mjs
   - tests/deferred-friction.test.mjs
 priority: high
-ordinal: 2203
+ordinal: 2007
 ---
 
 ## Description
@@ -75,3 +76,9 @@ Scope and constraints:
    - Add a micro-benchmark/unit test with 40-60 coupled contacts verifying identical impulses and lower solve time.
    - Run full npm test and npm run build.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11. Select only on evidence of costly matrix sizes and active-set transitions. Record group dimensions, retries and factorization time. Many small solves can instead indicate repeated local refresh work under PERF-41. Preserve dependence handling and the frozen contact regressions.
+<!-- SECTION:NOTES:END -->

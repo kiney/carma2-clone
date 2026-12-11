@@ -1,5 +1,9 @@
 # PERF-01: frame-time investigation
 
+2026-12-11. The [impact frame-time audit](impact-frame-time-audit.md) covers
+the current production crash samples, historical Junkyard capture and selected
+PERF-38, PERF-36 and PERF-39 checkpoints. Earlier board states below are historical.
+
 2026-10-29 follow-up: [PERF-25 fixed WORLD scenery phases](perf25-world-joint-phase.md)
 removes the independently reproduced Fridge Racer cone cycle. Original-level
 replay drops from 2,400 responses to 318 over 40 ticks, with normal release and

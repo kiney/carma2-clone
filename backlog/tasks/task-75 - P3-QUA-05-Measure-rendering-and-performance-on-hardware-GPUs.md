@@ -4,19 +4,20 @@ title: '[P3] QUA-05: Measure rendering and performance on hardware GPUs'
 status: backlog
 assignee: []
 created_date: '2026-10-11 15:14'
-updated_date: '2026-10-30 15:11'
+updated_date: '2026-12-11 21:16'
 labels:
   - priority-3
   - QUA-05
   - quality
   - legacy-needs-validation
   - topic-quality
+  - topic-performance
 dependencies: []
 references:
   - tests/browser.mjs
   - docs/c2-physics-re.md
 priority: medium
-ordinal: 3079
+ordinal: 3001
 ---
 
 ## Description
@@ -35,3 +36,9 @@ Add performance and rendering checks on real hardware GPUs. The documented autom
 
 [browser.mjs](../../tests/browser.mjs), [RE notes](../../docs/c2-physics-re.md)
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11. Include first and repeated impacts, glass, sparks, pedestrian fragments, an actual explosion and ordinary driving. Report backend, buffer size, frame distribution and recovery. Keep hardware coverage separate from the SwiftShader evidence in docs/impact-frame-time-audit.md. Each fix still owns its focused validation.
+<!-- SECTION:NOTES:END -->

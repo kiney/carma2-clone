@@ -6,6 +6,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-12-06 23:46'
+updated_date: '2026-12-11 21:16'
 labels:
   - PERF-35
   - priority-2
@@ -21,7 +22,7 @@ references:
   - tests/world-local-faces.test.mjs
   - tests/water-face-cache.test.mjs
 priority: high
-ordinal: 2204
+ordinal: 2004
 ---
 
 ## Description
@@ -73,3 +74,9 @@ Scope and constraints:
    - Cache static Surface wrapper objects (or their static Vector3 a/b/c/normal fields) on the underlying static face record instead of allocating 4 new Vector3s + Surface wrapper on every nativeSurface() emission.
 5. Run tests/world-face-cache.test.mjs, tests/world-local-faces.test.mjs, tests/water-face-cache.test.mjs, tests/world.test.mjs, tests/wld-native-collector.test.mjs, npm test, and npm run build.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-11. Select for measured cache misses, repeat world queries or expensive ordered face traversal under ordinary motion. A runaway body saturating the 300-face prefix needs PERF-24 event analysis first. Preserve callback ordering, wrap and precision.
+<!-- SECTION:NOTES:END -->
