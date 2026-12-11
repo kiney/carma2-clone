@@ -6,7 +6,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-12-06 23:45'
-updated_date: '2026-12-11 21:16'
+updated_date: '2026-12-11 21:45'
 labels:
   - PERF-32
   - priority-2
@@ -99,4 +99,6 @@ Policy and constraints:
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-11. Separate cold population activation from repeat crowded play. The current Stock crash probe measured a 97.9 ms pedestrian update early in one run and a 3.2 ms median. Check admission and retained grounding before changing passive collision ownership. First visible fragment shader work belongs to PERF-38.
+
+2026-12-11 player session after PERF-39, Stock TIMBER! Eagle 3 Blue, ANGLE AMD Radeon gfx1150 OpenGL 4.6 at 3792 × 2032 with debugger connected. 7382 callbacks over 169.912 active seconds averaged 43.45 FPS with a median of 43 across 169 complete one-second windows. Mean callback wall 19.01 ms, p95 40.6 ms. Average render submission 6.84 ms, combined rivals and pedestrian work 5.00 ms (p95 18.5), complete steps 4.80 ms and remaining work including final damage and smash 2.37 ms. Only three callbacks deferred steps, none in the last 400 frames. Guarded recorder calls totaled 889.5 ms, about 0.12 ms per callback excluding timer overhead. After the first ten seconds no callback interval exceeded 123.4 ms. This confirms uneven ordinary pacing. A reported median regression needs a matched baseline at this resolution with identical debugger state, route and roster. Separate rival and pedestrian costs before attributing population time to pedestrians alone.
 <!-- SECTION:NOTES:END -->
