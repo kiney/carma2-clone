@@ -357,6 +357,30 @@ let sparks: SparkSystem | undefined;
 let carSparks: CarSparkAllocator | undefined;
 let shrapnel: ShrapnelSystem | undefined;
 const simpleMaterials = new SimpleMaterialLibrary();
+// These untextured variants are shared by all races. Retain one material per
+// variant for the renderer lifetime, even between disposal and the next hit.
+// The samples never enter the scene or consume gameplay random numbers.
+const impactSamples = new THREE.Group();
+const sampleGeometry = new THREE.BufferGeometry();
+impactSamples.add(
+  new THREE.Line(
+    sampleGeometry,
+    new THREE.LineBasicMaterial({ vertexColors: true }),
+  ),
+  new THREE.Mesh(sampleGeometry, new THREE.MeshPhongMaterial()),
+  new THREE.Mesh(sampleGeometry, new THREE.MeshBasicMaterial()),
+);
+
+function prepareImpactPrograms() {
+  for (const material of renderer.compile(impactSamples, camera, scene)) {
+    // Three defers shader diagnostics and attribute/uniform discovery until
+    // first use, even after compile(). Run that lazy step during loading.
+    const properties = renderer.properties.get(material) as {
+      currentProgram: { getUniforms(): unknown };
+    };
+    properties.currentProgram.getUniforms();
+  }
+}
 const carShrapnelMaterials = new WeakMap<
   THREE.Object3D,
   readonly THREE.Material[]
@@ -1757,6 +1781,7 @@ async function loadRace() {
     );
     renderer.compile(smoke.group, camera, scene);
     renderer.compile(explosions.shaderSample, camera, scene);
+    prepareImpactPrograms();
     if (mineModel) disposeGroup(mineModel);
     mineModel = loadedMine.group;
     carAnimation?.dispose();

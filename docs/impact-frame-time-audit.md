@@ -133,3 +133,33 @@ of Git. A long RAF gap with little measured callback work also requires checking
 | Ordinary world collection dominates              | PERF-35 / TASK-150. Separate cache misses and face traversal from extreme sweeps.                                                                                                                                                      |
 | Large contact matrices dominate                  | PERF-34 / TASK-149. Measure [active-set transitions](../src/physics/normal-solver.ts) before changing numerical factorization.                                                                                                         |
 | Repeated crush or texture changes                | PERF-42 / TASK-158 and PERF-43 / TASK-159. [Shape crush](../src/damage.ts) repeats [impact setup](../src/physics/crush.ts) per vertex. WAM tier swaps clone textures and dirty materials. Neither mechanism alone establishes a stall. |
+
+## PERF-38 validation
+
+Three defers program diagnostics, uniforms and attributes to first use. Three
+renderer-lifetime sample materials now hold the untextured variants across race
+changes. Loading compiles with the real scene lights and requests the uniforms
+while diagnostics are enabled. The empty sample geometry never enters the
+scene. No effect or gameplay RNG is used. The pinned Three implementation's
+`currentProgram` property is an integration point to recheck on upgrades.
+
+Two serial 3.1 s Chromium runs used the same Stock head-on setup at 720 × 450
+on AMD Radeon Graphics (radeonsi gfx1150, ANGLE OpenGL 4.6). Chrome DevTools MCP
+was unavailable. Playwright instrumented the real renderer and GL calls.
+
+| Metric (ms unless noted)                                                   |                     Before |                   Prepared |
+| -------------------------------------------------------------------------- | -------------------------: | -------------------------: |
+| Initial navigation to ready / selected reload through population readiness |                5970 / 3937 |                5280 / 4571 |
+| Frame wall p50 / p95 / p99 / max                                           | 16.5 / 37.6 / 78.7 / 145.6 | 13.5 / 31.2 / 56.2 / 135.0 |
+| First fragment / first damaging vehicle hit / next attributed hit          |         27.5 / 78.7 / 20.3 |         19.8 / 40.3 / 20.1 |
+| First vehicle hit render / log queries                                     |                43.7 / 23.2 |                   13.9 / 0 |
+| Program count before effects / after both                                  |                    11 / 14 |                    14 / 14 |
+
+No links or shader/program log calls occurred on the three prepared first uses.
+Both drives executed 79 physics ticks with zero skipped time. Load and frame
+totals vary with background work and event timing. One pair of runs cannot
+isolate the load cost or predict sustained performance. The four-car Stock and
+Advanced SwiftShader crash matrix also passed across reloads, including visible
+effect program checks, damage, repair and a severe crash. No GL, console or
+request errors occurred. The three persistent sample materials are shared
+across loads. There is no per-race sample allocation.

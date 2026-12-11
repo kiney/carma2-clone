@@ -298,7 +298,44 @@ const runCases = async () => {
             return result;
           };
         }
-        window.__crashMatrix = { record, player, rival };
+        // Check the actual effect programs. Other materials can legitimately
+        // appear during this drive as background populations finish loading.
+        const gl = c.renderer.getContext();
+        const late = new WeakSet();
+        const original = gl.getProgramInfoLog;
+        gl.getProgramInfoLog = function (program) {
+          late.add(program);
+          return original.call(this, program);
+        };
+        const prepared = new Set(c.renderer.info.programs);
+        window.__crashMatrix = {
+          record,
+          player,
+          rival,
+          checkPrograms() {
+            gl.getProgramInfoLog = original;
+            const seen = new Set();
+            const cold = new Set();
+            c.scene.traverse((object) => {
+              const effect = object.name.match(
+                /^(C2 spark |C2 shrapnel |native-ped-.*-giblet)/,
+              )?.[1];
+              if (!effect || !object.material) return;
+              const program = c.renderer.properties.get(
+                object.material,
+              ).currentProgram;
+              if (!program) return;
+              seen.add(effect.trim());
+              if (late.has(program.program) || !prepared.has(program))
+                cold.add(effect.trim());
+            });
+            return {
+              seen: [...seen],
+              cold: [...cold],
+              checks: c.renderer.debug.checkShaderErrors,
+            };
+          },
+        };
         window.__crashMatrixUntil = sim.elapsed + 16;
         c.paused = false;
         return { time: sim.elapsed, rivalCount: rivals.length };
@@ -331,6 +368,7 @@ const runCases = async () => {
       const c = window.carma;
       c.paused = true;
       const { record, player, rival } = window.__crashMatrix;
+      record.programs = window.__crashMatrix.checkPrograms();
       record.elapsed = c.simulation.elapsed;
       record.crashKeyObserved =
         record.crashKeyObserved || player.crashAccelerationKey;
@@ -372,6 +410,13 @@ const runCases = async () => {
       `no authored component damage: ${JSON.stringify(impact)}`,
     );
     assert.ok(impact.imageReady, JSON.stringify(impact));
+    assert.ok(impact.programs.checks);
+    assert.deepEqual(impact.programs.cold, []);
+    if (scenario.name === "stock-eagle3-headon")
+      assert.ok(
+        impact.programs.seen.includes("C2 spark"),
+        JSON.stringify(impact.programs),
+      );
 
     const result = { impact, reverse: null, repair: null, severeChain: null };
     report.currentCase = result;
