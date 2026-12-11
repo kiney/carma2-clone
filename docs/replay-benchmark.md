@@ -99,6 +99,11 @@ response and 54.0 ms in guards over one step with 27 retry rounds. The
 original frame took 39.9 ms. Use this extra crash as a repeatable stress
 case for PERF-41. It does not establish a regression in the user's drive.
 
+The [PED-18 follow-up](ped18-contact-squeeze.md) resolves the extra explosion
+and response stall. The first changed signature against this historical
+baseline is expected at frame 126. Use a fresh baseline for subsequent timing
+comparisons.
+
 The final window restored three active opponents. Peak player position error
 was 1.32 world units and the replay counted 46 retry rounds versus 457 in
 the recording. Use it for repeatable comparisons with this fresh scene.

@@ -3,6 +3,7 @@ import {
   type NormalConstraintSolution,
 } from "./normal-solver";
 import { Quaternion, Vector3 } from "three";
+import { isNativePedBoneBody } from "./sphere-body";
 import {
   buildJointConstraints,
   applyJointConstraintImpulses,
@@ -545,6 +546,37 @@ function resolveFriction(
   return true;
 }
 
+/** C2 clips opening speeds to zero. Opposed contacts can then force a light
+ * body to accelerate its much heavier neighbor while already separating.
+ * The work of each impulse is lambda times its mean normal velocity, with
+ * K lambda = rhs + residual. Allow the usual bias and the work of an
+ * isolated opening row. A failed partial solve can also support only the
+ * opening side of a squeeze, leaving the incoming contact unresolved. */
+function needsSignedProjection(
+  speeds: number[],
+  matrix: number[][],
+  rhs: number[],
+  solution: NormalConstraintSolution,
+): boolean {
+  let excess = 0;
+  for (let i = 0; i < speeds.length; i++) {
+    const speed = speeds[i];
+    const delta = rhs[i] + solution.residuals[i];
+    if (
+      solution.status === "numerical-failure" &&
+      speed < -NORMAL_BIAS &&
+      speed + delta < -NORMAL_BIAS
+    )
+      return true;
+    const impulse = solution.impulses[i];
+    if (!impulse) continue;
+    excess += impulse * (speed + 0.5 * (delta - NORMAL_BIAS));
+    if (speed > 0 && matrix[i][i] > 0)
+      excess -= (speed * NORMAL_BIAS) / matrix[i][i];
+  }
+  return excess > 0;
+}
+
 /**
  * Resolve one connected contact group. Positions/orientations are not changed.
  * The original rest branch measures solver-to-candidate transform drift rather
@@ -569,7 +601,9 @@ export function resolveContacts(
     if (joint.quickHinge) projectQuickHingeVelocities(joint);
   const relative = new Vector3();
   const otherVelocity = new Vector3();
-  const impacts: ContactImpact[] = contacts.map((contact) => {
+  const normalSpeeds = new Array<number>(contacts.length);
+  let opening = false;
+  const impacts: ContactImpact[] = contacts.map((contact, i) => {
     pointVelocity(
       contact.a.state,
       contact.a.properties,
@@ -585,13 +619,16 @@ export function resolveContacts(
           otherVelocity,
         ),
       );
+    const speed = contact.normal.dot(relative);
+    normalSpeeds[i] = speed;
+    opening ||= speed > 0;
     return {
       ...contact,
       point: contact.point.clone(),
       pointB: contact.pointB?.clone(),
       normal: contact.normal.clone(),
       normalImpulse: 0,
-      closingSpeed: Math.max(0, -contact.normal.dot(relative)),
+      closingSpeed: Math.max(0, -speed),
       tangentImpulse: new Vector3(),
     };
   });
@@ -600,11 +637,19 @@ export function resolveContacts(
     jointConstraints.some(
       (row) => row.unilateral && (row.closingSpeed ?? 0) >= 0.001,
     ) || impacts.some((impact) => impact.closingSpeed > NORMAL_BIAS);
-  const rhs = impacts.map((impact) =>
-    impactBranch
-      ? NORMAL_BIAS + IMPACT_MULTIPLIER * impact.closingSpeed
-      : restingRhs(impact),
-  );
+  const rhs = impacts.map((impact, i) => {
+    if (impactBranch)
+      return NORMAL_BIAS + IMPACT_MULTIPLIER * impact.closingSpeed;
+    // On a spinning detached limb, endpoint drift can be large even when
+    // both contact points are already separating. Use the actual normal speed
+    // for support. The trajectory guard still checks the entire curved path.
+    if (
+      isNativePedBoneBody(impact.a) ||
+      (impact.b && isNativePedBoneBody(impact.b))
+    )
+      return -normalSpeeds[i];
+    return restingRhs(impact);
+  });
   for (const row of jointConstraints)
     rhs.push(
       row.unilateral
@@ -658,10 +703,23 @@ export function resolveContacts(
       })),
     );
   const matrix = rows.map((a) => rows.map((b) => coupling(a, b)));
-  const solution = solveNormalConstraints(matrix, rhs, [
+  const unilateral = [
     ...contacts.map(() => true),
     ...jointConstraints.map((row) => row.unilateral),
-  ]);
+  ];
+  let solution = solveNormalConstraints(matrix, rhs, unilateral);
+  if (
+    impactBranch &&
+    opening &&
+    normalSpeeds.length > 1 &&
+    needsSignedProjection(normalSpeeds, matrix, rhs, solution)
+  ) {
+    // Inelastic projection: every contact requires a nonnegative final
+    // normal speed. An opening row can still support a subsequent load.
+    // Keep joint demands and let damage see only the final impulses.
+    for (let i = 0; i < normalSpeeds.length; i++) rhs[i] = -normalSpeeds[i];
+    solution = solveNormalConstraints(matrix, rhs, unilateral);
+  }
   onNormalSolve?.(solution);
   const normalImpulses = solution.impulses;
   for (let i = 0; i < impacts.length; i++)
@@ -700,9 +758,19 @@ export function resolveContacts(
     ),
   );
   if (deferredFriction) {
-    impacts.forEach((impact, i) =>
-      deferredFriction.enqueue(impact, frictionGeometry![i]),
-    );
+    impacts.forEach((impact, i) => {
+      deferredFriction.enqueue(impact, frictionGeometry![i]);
+      // The friction pass normally limits spin after all retries. A severed
+      // part's small inertia can generate many turns in the intervening
+      // predictions. Apply the same angular rule to its summed response now,
+      // keeping the linear impulse and the deferred friction queue intact.
+      if (!impact.solverAccepted || !(impact.normalImpulse > 0)) return;
+      const { a, b } = impact;
+      if (isNativePedBoneBody(a) && a.detached && !a.properties.immovable)
+        limitFrictionOmega(a);
+      if (b && isNativePedBoneBody(b) && b.detached && !b.properties.immovable)
+        limitFrictionOmega(b);
+    });
     return impacts;
   }
   const frictionVelocities = new Map<RigidState, Vector3>();

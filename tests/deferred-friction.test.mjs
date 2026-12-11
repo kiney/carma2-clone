@@ -336,3 +336,42 @@ test("collision flags exclude overflow, removed pairs and rejected rows", () => 
   assert.deepEqual([...queue.solverLocalVelocities.keys()], [retained.state]);
   assert.equal(queue.applied, 0);
 });
+
+test("detached limbs use the friction spin rule before a retry without changing normal transfer or advancing friction", () => {
+  function collide(detached, disabled = false) {
+    const limb = body(0.003),
+      car = body(1.5, v(0, -12)),
+      queue = new DeferredContactFriction();
+    if (detached)
+      Object.assign(limb, { kind: "pedestrian-bone", detached: true });
+    limb.properties.inertia.setScalar(1e-7);
+    if (disabled) limb.state.angularVelocity.x = 100;
+    const [impact] = resolveContacts(
+      [{ ...contact(car), b: limb, pointB: v(0.01), sourceType: 6 }],
+      0.04,
+      [],
+      disabled
+        ? (rows) => {
+            rows[0].sourceType = 9;
+          }
+        : undefined,
+      queue,
+    );
+    return { limb, car, impact, queue };
+  }
+  const ordinary = collide(false),
+    detached = collide(true);
+  assert.ok(ordinary.limb.state.angularVelocity.length() > 300);
+  near(detached.impact.normalImpulse, ordinary.impact.normalImpulse);
+  near(detached.car.state.velocity.y, ordinary.car.state.velocity.y);
+  near(detached.limb.state.velocity.y, ordinary.limb.state.velocity.y);
+  assert.ok(detached.limb.state.angularVelocity.z < 0);
+  assert.ok(
+    Math.abs(detached.limb.state.angularVelocity.length() - 19.625) < 0.001,
+  );
+  assert.equal(detached.queue.queued, 1);
+  assert.equal(detached.queue.applied, 0);
+  const disabled = collide(true, true);
+  near(disabled.limb.state.angularVelocity.x, 100);
+  assert.equal(disabled.queue.queued, 0);
+});

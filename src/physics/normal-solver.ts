@@ -163,6 +163,14 @@ function solveDistinctNormalConstraints(
     return result();
 
   const initialCount = Math.min(count, protectedCount + 1);
+  // Signed impact projection can start on an opening contact. Even tiny
+  // negative impulses must leave the active set here: clamping them on a
+  // light body would leave a large velocity residual on the remaining rows.
+  const negativeTolerance = demands.some(
+    (value, i) => i >= protectedCount && value < 0,
+  )
+    ? 0
+    : NEGATIVE_IMPULSE_TOLERANCE;
   const active = Array.from({ length: initialCount }, (_, i) => i);
   const inactive = Array.from(
     { length: count - initialCount },
@@ -229,9 +237,7 @@ function solveDistinctNormalConstraints(
 
     const negatives = active
       .map((_, i) => i)
-      .filter(
-        (i) => i >= protectedCount && solution[i] < -NEGATIVE_IMPULSE_TOLERANCE,
-      )
+      .filter((i) => i >= protectedCount && solution[i] < -negativeTolerance)
       .sort((a, b) => solution[a] - solution[b] || a - b);
     if (negatives.length) {
       const unseen = negatives.find(

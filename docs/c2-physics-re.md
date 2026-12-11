@@ -673,13 +673,25 @@ See [asset-selection evidence](c2-ped-asset-selection-re.md) and
 ## PERF-24 normal response correction (2026-10-29)
 
 Verified original HW normal routine `0x4c3900` and caller `0x4bb860` now guide
-the browser's independent RQ/dependence/failure path. Preserve the verified
-unsigned impact RHS; changing it would disguise the actual compatibility gap.
+the browser's independent RQ/dependence/failure path. The verified unsigned
+impact RHS remains the first pass. See PED-18 below for the later fallback.
 The native three-report failure budget is now wired separately from positive
 response retries and geometry-change rejection. The angular guard's temporal
 admission is a browser adaptation, not source C2 behavior. See
 [root-cause evidence and deviations](runaway-contact-root-cause.md) and
 [the frozen red/green regression contract](perf24-tdd.md).
+
+## PED-18 trapped part response (2026-12-12)
+
+The TIMBER reconstruction showed a successfully solved but energy-adding
+contact group at the original clipped impact demands (`0x4bac60`). Before
+damage, coupled excess work or an unresolved closing impact in a failed
+mixed-direction group triggers a signed, inelastic contact solve. Joint
+demands stay intact. Detached pedestrian bone support uses signed normal
+speed in the rest branch. For severed parts, accepted positive impulses
+also apply the friction spin rule before reintegration. These browser
+adaptations and their measured limits are detailed in
+[PED-18](ped18-contact-squeeze.md).
 
 ## PERF-25 fixed WORLD scenery phase correction (2026-10-29)
 

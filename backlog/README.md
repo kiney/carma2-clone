@@ -19,14 +19,16 @@ still allows cheap ticks. In a [severe production crash](../docs/bug-captures.md
 one tick alone took 146.5 ms and reached 216.5 ms in a repeat. Confirm the
 response and guard costs against the next player capture.
 
-PERF-41 reduced [response maintenance](../docs/local-response-performance.md)
-while the TIMBER grid replay still stalls for roughly half a second. PED-18
-tracks the largest remaining cost in that case, extreme pedestrian bone
-motion during contact collection and trajectory checks.
+PERF-41 reduced [response maintenance](../docs/local-response-performance.md).
+On 2026-12-12 [PED-18](../docs/ped18-contact-squeeze.md) fixed the TIMBER
+grid explosion caused by extreme pedestrian bone motion. The 529 ms frame
+took 28 and 47 ms in two runs. PERF-45 tracks remaining low-impulse retries
+in the separate severe Eagle3 crash.
 
-P2 candidates in order are PED-18 (bone motion), PERF-33 (pair guards),
+P2 candidates in order are PERF-33 (pair guards),
 PERF-40 (glass bursts), PERF-35 (world queries), PERF-32 (crowds),
-PERF-42 (shape crush) and PERF-34 (solver). Select by measured phase cost.
+PERF-42 (shape crush), PERF-34 (solver) and PERF-45 (debris support).
+Select by measured phase cost.
 PERF-37 now owns skipped high-refresh HUD and NONCAR work. PERF-26 stays
 deferred at medium priority following `7809edc`. PERF-24 remains conditional
 on evidence of runaway motion. PHY-25 already corrected the recorded Junkyard

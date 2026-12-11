@@ -1,5 +1,8 @@
 # Local collision response orchestration
 
+The [PED-18 follow-up](ped18-contact-squeeze.md) traces the extreme spin
+in the PERF-41 measurements below and verifies the corrected grid response.
+
 ## Repeated response work (PERF-41, 2026-12-11)
 
 The scheduler selects the smallest OLD-X root using roster indices and joint

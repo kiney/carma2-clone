@@ -261,6 +261,37 @@ test("impact branch selection applies to the whole connected group", () => {
   assert.deepEqual(resolveContacts([]), []);
 });
 
+test("an independent opening direction retains its ordinary impact bias", () => {
+  const a = body(2, v(12, -0.02));
+  const [floor, wall] = resolveContacts([
+    { ...contact(a, v(), v(0, 1)), faceFriction: 0 },
+    { ...contact(a, v(), v(1)), faceFriction: 0 },
+  ]);
+  near(floor.normalImpulse, 2 * (0.01 + 1.001 * 0.02));
+  near(wall.normalImpulse, 0.02);
+});
+
+test("an opening first row on a light part cannot suppress the closing road response", () => {
+  const part = body(0.00002, v(0, -3)),
+    heavy = body(2);
+  const solves = [];
+  const [upper, floor] = resolveContacts(
+    [contact(heavy, v(), v(0, 1), part), contact(part, v(), v(0, 1))],
+    0.04,
+    [],
+    undefined,
+    undefined,
+    (solution) => solves.push(solution.status),
+  );
+  // The first trial multiplier is smaller than the native .0001 tolerance.
+  // Clamping it without removing the row loses the entire floor impulse.
+  assert.deepEqual(solves, ["solved"]);
+  near(upper.normalImpulse, 0);
+  near(floor.normalImpulse, 3 * part.properties.mass);
+  near(part.state.velocity.y, 0);
+  near(heavy.state.velocity.y, 0);
+});
+
 test("candidate car contacts retain independent A and B solver-frame levers", () => {
   const a = body(2, v(0, -3)),
     b = body(3);
@@ -751,4 +782,28 @@ test("camera acceptance marks zero impulse rows but excludes rejected solves and
   assert.equal(rejected[0].solverAccepted, undefined);
   const disabled = resolveContacts([{ ...contact, sourceType: 9 }]);
   assert.equal(disabled[0].solverAccepted, false);
+});
+
+test("curved rest prediction cannot pump energy into an opening limb between the road and a vehicle", () => {
+  const part = body(0.003, v(0, -0.5)),
+    car = body(1.5);
+  part.kind = "pedestrian-bone";
+  part.properties.inertia.setScalar(0.000001);
+  part.state.angularVelocity.z = 100;
+  const point = v(0.005, 0.015);
+  // At this lever the incoming vertical speed is zero. Its curved path
+  // ends below the initial point and the vehicle is above the part.
+  part.state.predictedOrientation = new Quaternion().setFromAxisAngle(
+    v(0, 0, 1),
+    4,
+  );
+  part.state.predictedPosition = v(0, -0.02);
+  const before = energy(part);
+  const impacts = resolveContacts([
+    contact(part, point, v(0, 1)),
+    { ...contact(car, v(), v(0, 1), part), pointB: point },
+  ]);
+  assert.ok(impacts.every((row) => row.closingSpeed === 0));
+  assert.ok(energy(part) + energy(car) <= before + 1e-10);
+  near(car.state.velocity.length(), 0);
 });
