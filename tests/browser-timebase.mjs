@@ -78,12 +78,20 @@ try {
     const originalUpdate = c.simulation.updateFrame.bind(c.simulation);
     const originalPowerupUpdate = c.powerups.beginFrame.bind(c.powerups);
     window.__timebaseTrace = { physics: [], powerups: [] };
-    c.simulation.updateFrame = (startMs, periodMs) => {
-      const windowResult = originalUpdate(startMs, periodMs);
+    c.simulation.updateFrame = (startMs, periodMs, budget) => {
+      // Exercise the real early-exit path without blocking a second time.
+      if (window.__expireCatchUp && periodMs > 500 && budget) {
+        window.__expireCatchUp = false;
+        let wall = 0;
+        budget = { ...budget, now: () => (wall += 50) };
+      }
+      const windowResult = originalUpdate(startMs, periodMs, budget);
       window.__timebaseTrace.physics.push({
         startMs,
         periodMs,
         steps: windowResult.steps,
+        budgetMs: budget?.maxMs,
+        deferredSteps: windowResult.deferredSteps,
         skippedMs: windowResult.skippedMs,
       });
       return windowResult;
@@ -245,6 +253,7 @@ try {
     physicsCount: window.__timebaseTrace.physics.length,
   }));
   const stall = await page.evaluate(() => {
+    window.__expireCatchUp = true;
     const until = performance.now() + 650;
     while (performance.now() < until) {}
     return performance.now();
@@ -283,7 +292,18 @@ try {
     afterStall.physicsSkippedMs > preStall.skippedMs,
     "stall was not recorded as skipped physics time",
   );
-  assert.ok(afterStall.physics.some((entry) => entry.steps <= 5));
+  assert.ok(
+    afterStall.physics.every(
+      (entry) =>
+        entry.budgetMs === 40 && entry.steps + entry.deferredSteps <= 5,
+    ),
+  );
+  assert.ok(
+    afterStall.physics.some(
+      (entry) =>
+        entry.periodMs > 500 && entry.steps === 1 && entry.deferredSteps === 4,
+    ),
+  );
   assert.ok(afterStall.physics.every((entry) => entry.periodMs >= 10));
   assert.ok(
     afterStall.gameFrames <= preStall.gameFrames + 3,

@@ -153,3 +153,109 @@ test("original Eagle physics advances only the native window steps across stalls
     assert.equal(simulation.lastImpacts.length, 0);
   }
 });
+
+function timedSimulation() {
+  const scene = new Group();
+  const simulation = new VehicleSimulation(new WorldCollision(scene), scene);
+  let cost = 0,
+    wall = 0;
+  const budget = { maxMs: 40, now: () => wall };
+  simulation.onBeforeStep = () => {
+    wall += cost;
+  };
+  return {
+    simulation,
+    advance(start, period, tickCost, limited = true) {
+      cost = tickCost;
+      return simulation.updateFrame(
+        start,
+        period,
+        limited ? budget : undefined,
+      );
+    },
+  };
+}
+
+test("browser budget keeps cheap catch-up, zero-step windows and unbudgeted callers", () => {
+  const { advance } = timedSimulation();
+  assert.equal(advance(0, 10, 100).steps, 1);
+  assert.equal(advance(10, 10, 100).steps, 0);
+  assert.equal(advance(40, 200, 7).steps, 5);
+  assert.equal(advance(240, 200, 300, false).steps, 5);
+  assert.equal(advance(440, 200, 20).steps, 2);
+});
+
+test("early exit publishes the completed tick and finalizes each frame exactly once", () => {
+  const { simulation, advance } = timedSimulation();
+  const calls = [];
+  for (const name of [
+    "finishPedFrame",
+    "flushOrdinaryCrush",
+    "finishCrashFrame",
+    "flushSmashEffects",
+  ]) {
+    const original = simulation[name].bind(simulation);
+    simulation[name] = (...args) => {
+      calls.push(name);
+      return original(...args);
+    };
+  }
+  simulation.onFinishCars = (period) => calls.push(period);
+  const finish = simulation.cameraContacts.finish.bind(
+    simulation.cameraContacts,
+  );
+  simulation.cameraContacts.finish = (...args) => {
+    calls.push(args);
+    finish(...args);
+  };
+  const frame = advance(0, 179, 796.7);
+  assert.equal(frame.steps, 1);
+  assert.equal(frame.deferredSteps, 4);
+  assert.equal(frame.lastPhysicsTickMs, 40);
+  assert.equal(frame.skippedMs, 0);
+  near(simulation.elapsed, 0.04);
+  near(simulation.accumulator, 0.04);
+  assert.deepEqual(calls, [
+    [40, 179],
+    "finishPedFrame",
+    179,
+    "flushOrdinaryCrush",
+    "finishCrashFrame",
+    "flushSmashEffects",
+  ]);
+  const resumed = advance(179, 16, 2);
+  assert.equal(resumed.skippedMs, 120);
+  assert.equal(resumed.lastPhysicsTickMs, 200);
+  near(resumed.interpolationAlpha, 0.875);
+  assert.equal(advance(195, 16, 2).skippedMs, 0);
+});
+
+test("a corrected prediction can reuse deferred time without reporting it as lost", () => {
+  const { advance } = timedSimulation();
+  const first = advance(0, 200, 50);
+  assert.equal(first.steps, 1);
+  const corrected = advance(40, 40, 3);
+  assert.equal(corrected.steps, 1);
+  assert.equal(corrected.skippedMs, 0);
+  assert.equal(corrected.lastPhysicsTickMs, 80);
+});
+
+test("Junkyard-scale costs do not multiply into five blocking steps", () => {
+  for (const limited of [false, true]) {
+    const { advance } = timedSimulation();
+    const frames = [796.7, 914.9, 704.4, 4].map((cost, i) => {
+      const result = advance(i * 200, 200, cost, limited);
+      return [result.steps, result.skippedMs, result.steps * cost];
+    });
+    assert.deepEqual(
+      frames.map((row) => row[0]),
+      limited ? [1, 1, 1, 5] : [5, 5, 5, 5],
+    );
+    assert.equal(
+      frames.reduce((sum, row) => sum + row[1], 0),
+      limited ? 480 : 0,
+    );
+    near(Math.max(...frames.map((row) => row[2])), limited ? 914.9 : 4574.5);
+    assert.equal(frames.at(-1)[2], 20);
+  }
+});

@@ -9,6 +9,8 @@ export interface PhysicsFrameWindow {
   lastPhysicsTickMs: number;
   skippedMs: number;
   steps: number;
+  /** Planned steps left unexecuted. Only a later resync confirms lost time. */
+  deferredSteps: number;
   interpolationAlpha: number;
 }
 
@@ -58,6 +60,25 @@ export function planPhysicsFrameWindow(
     lastPhysicsTickMs: completedTick,
     skippedMs: stepStartMs - lastPhysicsTickMs,
     steps,
+    deferredSteps: 0,
     interpolationAlpha,
   };
+}
+
+export interface PhysicsCatchUpBudget {
+  maxMs: number;
+  now(): number;
+}
+
+/** Called only between due ticks. At least one full or partial tick remains
+ * until frame end, so the latest completed pose is the one to display. */
+export function stopPhysicsCatchUp(
+  window: PhysicsFrameWindow,
+  completed: number,
+) {
+  window.deferredSteps = window.steps - completed;
+  window.steps = completed;
+  window.lastPhysicsTickMs =
+    window.stepStartMs + completed * PHYSICS_WINDOW_STEP_MS;
+  window.interpolationAlpha = 1;
 }

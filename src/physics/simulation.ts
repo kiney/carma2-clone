@@ -104,7 +104,11 @@ import { applyWorldPinball } from "./pinball";
 import { projectNativeOil } from "./oil-placement";
 import type { OilSpill } from "./oil";
 import { nativeCrashSmokeReturn } from "./crash-smoke";
-import { planPhysicsFrameWindow } from "./frame-window";
+import {
+  planPhysicsFrameWindow,
+  stopPhysicsCatchUp,
+  type PhysicsCatchUpBudget,
+} from "./frame-window";
 import { NativeCarCrushQueue } from "./crush-queue";
 import { NativeSpamQueue } from "./spam-queue";
 import { sharedNativeRandom } from "../native-random";
@@ -4026,12 +4030,18 @@ export class VehicleSimulation {
   /** Native absolute race-relative window; elapsed remains the physics tick.
    * A skipped interval advances timed physics state without inventing forces.
    * Calling legacy update next clears the interpolation-only accumulator. */
-  updateFrame(frameStartMs: number, framePeriodMs: number) {
+  updateFrame(
+    frameStartMs: number,
+    framePeriodMs: number,
+    budget?: PhysicsCatchUpBudget,
+  ) {
     const window = planPhysicsFrameWindow(
       Math.round(this.elapsed * 1000),
       frameStartMs,
       framePeriodMs,
     );
+    const deadline =
+      budget && window.steps > 1 ? budget.now() + budget.maxMs : Infinity;
     this.frameWindowActive = true;
     this.beginCrashFrame();
     this.beginSmashEffects();
@@ -4043,6 +4053,10 @@ export class VehicleSimulation {
     this.collectingOrdinaryCrush = true;
     try {
       for (let i = 0; i < window.steps; i++) {
+        if (i > 0 && budget && budget.now() >= deadline) {
+          stopPhysicsCatchUp(window, i);
+          break;
+        }
         this.step();
         this.cameraContacts.step(this.lastImpacts);
       }

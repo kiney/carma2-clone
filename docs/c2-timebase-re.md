@@ -92,6 +92,39 @@ five-step exhaustion, subsequent resynchronization and interpolation fallback.
 Browser validation of the integrated path is recorded below; numerical
 checks alone were not used to close PHY-07.
 
+## Browser catch-up budget (PERF-36)
+
+The browser passes a 40 ms wall-clock budget to `updateFrame`. This is a
+browser scheduling choice. It leaves the native fixed step, predicted frame
+period, resync rule and maximum of five ticks unchanged. Other callers can omit
+the budget for deterministic runs. Zero-step and single-step windows require
+no clock reads for the budget.
+
+The first due step always completes. Before starting another, the simulation
+checks the deadline. On exhaustion it commits only the steps actually run,
+uses their last tick for the camera and elapsed time, and displays the latest
+pose. It still finalizes pedestrians, cars, damage, smash queues and other
+frame consumers once. Race time, AI and powerup deadlines keep their ordinary
+frame clocks. This is a limit on starting more work. One expensive step, or
+finalization itself, can still take longer than the budget.
+
+The cost of yielding is potentially less simulated motion under overload.
+`deferredSteps` reports the unexecuted part of the five-step plan. The next
+absolute window decides whether that interval is still due. Only its actual
+resync gap enters `skippedMs` and the cumulative `physicsSkippedMs`. For
+example, stopping at 40 ms in a 179 ms window leaves four planned steps.
+A subsequent start of 179 ms resyncs at 160 ms, losing 120 ms. A corrected
+start of 40 ms loses nothing. Counting all four steps as skipped immediately
+would overstate the loss.
+
+The controlled test uses four consecutive 200 ms windows with synthetic
+per-step costs of 796.7, 914.9, 704.4 and 4 ms respectively. The longest
+simulated work burst falls from 4574.5 to 914.9 ms. Both paths still have
+three consecutive frames over 200 ms and return to 20 ms on the fourth.
+The unbudgeted path executes 20 ticks and skips 0 ms. The budgeted path
+executes 8 and skips 480 ms. These are injected costs based on the scale of
+the [Junkyard capture](impact-frame-time-audit.md), not a replay.
+
 ## Timed consumers
 
 Installed GotPowerupX `0x4d8f30`, specifically `0x4d928c` and
@@ -151,3 +184,28 @@ Reports contain no console, failed-network or WebGL errors; screenshots were
 inspected. Chrome DevTools MCP was unavailable, so validation uses the
 established real Chromium/Playwright fallback. Ignored artifacts retain the
 numerical browser trace and screenshots; proprietary assets remain read-only.
+
+## PERF-36 production checks
+
+On AMD Radeon Graphics (radeonsi gfx1150), ANGLE OpenGL 4.6 at 720 × 450,
+the short Stock Nice Beaver Eagle3 drive immediately before and after the
+budget change completed 79 ticks each. Both recorded zero skipped ms and
+zero frames over 200 ms. Callback wall p50/p95/max changed from
+13.5/31.2/135.0 to 13.4/31.9/115.3 ms. The first damaging hit took 40.3
+and 34.7 ms respectively. The normal crash did not exhaust the budget.
+These runs check ordinary operation and cannot establish a speedup.
+
+The Chromium timebase regression uses a real 650 ms event-loop stall and
+injects an expired budget clock after the first due tick in the resulting
+long window. In the SwiftShader run a 1000 ms window completed one tick and
+deferred four. The next 41 ms window completed two with no additional skip
+after prediction correction. Driving, timed protection, the race timer, pause
+and resume checks passed with no console, request or WebGL errors.
+
+A separate AMD production probe forced a 200 ms physics plan and an expired
+clock immediately after the damaging hit. One tick ran and four were deferred.
+On the impact, constrained and recovery frames, AI, pedestrian update and
+finalization, crash finalization, powerup finish and final smash flush each
+ran exactly once per frame. The next ordinary window ran one tick without
+a skip. This probe changes the planned interval and measures callback
+ownership only.

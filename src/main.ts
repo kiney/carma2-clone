@@ -3989,6 +3989,12 @@ function worldGrooveVisible(
   );
 }
 
+// Allow one native tick of wall time for catch-up. Never interrupt a solve.
+const catchUpBudget = {
+  maxMs: PHYSICS_STEP * 1000,
+  now: () => performance.now(),
+};
+
 function animate(now: number) {
   requestAnimationFrame(animate);
   bugCapture.beginFrame(now, stats.ready && !loading && !paused);
@@ -4118,6 +4124,7 @@ function animate(now: number) {
         const physicsWindow = simulation.updateFrame(
           gameFrame.startMs,
           gameFrame.periodMs,
+          catchUpBudget,
         );
         stats.physicsSkippedMs += physicsWindow.skippedMs;
         pedestrians?.finishPhysics();
