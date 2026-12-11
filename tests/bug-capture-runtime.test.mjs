@@ -6,6 +6,8 @@ import { decodeCapture } from "../src/bug-capture/format.ts";
 import { buildBoxHull } from "../src/physics/box-hull.ts";
 import { sharedNativeRandom } from "../src/native-random.ts";
 import { worldJointFixture } from "./support/world-joint-phase-fixture.mjs";
+import { readDrive, selectWindow } from "../tools/replay-schedule.mjs";
+import { reportReplay, compareReports } from "../tools/replay-report.mjs";
 
 const MiB = 1024 * 1024;
 const vector = (x = 0, y = 0, z = 0) => new Vector3(x, y, z);
@@ -645,4 +647,113 @@ test("internal keyframes skip descriptor walks and avoid redundant 5s re-seriali
     "all 40 active bodies must remain represented in keyframes after the initial t=0 keyframe ages out",
   );
   assert.equal(capture.status.errors, 0);
+});
+
+async function driveFixture(stepCost = 2, changed = false) {
+  let wall = 0;
+  const keys = [];
+  const capture = new PlaytestCapture({
+    now: () => wall,
+    readContext: () => ({
+      track: "test-track",
+      car: "test-car",
+      difficulty: 2,
+      nativeRandomState: 712,
+      keys,
+    }),
+  });
+  const sim = { elapsed: 0 },
+    cars = [body(), body()];
+  cars[1].group.name = "second";
+  for (const car of cars) car.state.orientation.identity();
+  capture.session();
+  for (let i = 0; i < 9; i++) {
+    if (i === 1) {
+      keys.push("KeyW");
+      capture.event("key-down", { code: "KeyW" });
+    }
+    if (i === 6) {
+      keys.pop();
+      capture.event("key-up", { code: "KeyW" });
+    }
+    wall = i * 40;
+    capture.beginFrame(wall, true);
+    if (i !== 3) {
+      capture.metrics.gameAdvanced = 1;
+      capture.startStep(sim, cars);
+      sim.elapsed += 0.04;
+      cars[0].state.position.x++;
+      if (changed && i === 5) cars[1].state.velocity.z++;
+      wall += stepCost;
+      capture.finishStep(sim, cars, true);
+    }
+    capture.endFrame(
+      {
+        gameTimeMs: Math.round(sim.elapsed * 1000),
+        framePeriodMs: 40,
+        fps: 25,
+        drawCalls: 99,
+        triangles: 100,
+        physicsSkippedMs: 0,
+      },
+      false,
+      vector(),
+    );
+  }
+  return decoded(capture);
+}
+
+test("replay reconstructs held input, opponent and tick anchors, render-only frames and key edges", async () => {
+  const drive = readDrive(await driveFixture());
+  const w = selectWindow(drive, { start: 0.12, warmup: 0.04, seconds: 0.25 });
+  assert.equal(w.skip, 1);
+  assert.deepEqual(w.schedule.initialKeys, ["KeyW"]);
+  assert.equal(w.schedule.loadSeed, 712);
+  assert.equal(w.schedule.anchor.tickMs, 80);
+  assert.equal(w.schedule.anchor.pose[0], 13);
+  assert.equal(w.schedule.anchor.rivals[0].name, "second");
+  assert.equal(w.schedule.samples[1].frame, null);
+  assert.equal(w.schedule.samples[2].frame.startMs, 120);
+  assert.deepEqual(w.schedule.samples[4].events, [["KeyW", false]]);
+  assert.equal(w.schedule.samples.at(-1).frame.endMs, 320);
+});
+
+test("replay rejects missing physics, pauses and malformed states", async () => {
+  const capture = await driveFixture();
+  const drive = readDrive(capture);
+  drive.frames[4].f.callbackIntervalMs = NaN;
+  assert.throws(() => selectWindow(drive), /boundary/);
+  const index = capture.records.findIndex((r) => r.kind === 1);
+  const first = capture.records[index];
+  capture.records.splice(index, 1);
+  assert.throws(() => selectWindow(readDrive(capture)), /Incomplete/);
+  new Float64Array(first.payload.buffer)[
+    capture.metadata.schemas[1].header.length + 3
+  ] = NaN;
+  capture.records.splice(index, 0, first);
+  assert.throws(() => readDrive(capture), /invalid player/);
+});
+
+test("replay comparison ignores timing noise but rejects changed opponent states and GPU settings", async () => {
+  const original = selectWindow(readDrive(await driveFixture()));
+  async function report(cost, changed = false) {
+    const actual = readDrive(await driveFixture(cost, changed), true).frames;
+    return reportReplay(
+      original,
+      { actual, environment: { renderer: "gpu" }, build: "fixture" },
+      "abc",
+    );
+  }
+  const base = await report(4),
+    fast = await report(1);
+  assert.equal(base.measured.medianFps, 25);
+  assert.equal(base.measured.callbackMs.samples, 8);
+  assert.equal(base.originalPositionError.max, 0);
+  assert.equal(compareReports(base, fast).p95FrameCpuMsDelta, -3);
+  assert.deepEqual(compareReports(base, await report(4, true)), {
+    matched: false,
+    firstDivergentFrame: 6,
+  });
+  fast.environment.renderer = "software";
+  assert.throws(() => compareReports(base, fast), /Incompatible/);
 });

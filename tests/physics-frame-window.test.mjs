@@ -259,3 +259,24 @@ test("Junkyard-scale costs do not multiply into five blocking steps", () => {
     assert.equal(frames.at(-1)[2], 20);
   }
 });
+
+test("replay enforces the recorded catch-up split independently of CPU cost", () => {
+  const { simulation } = timedSimulation();
+  const live = timedSimulation();
+  const expected = live.advance(0, 179, 25);
+  assert.equal(expected.steps, 2);
+  assert.deepEqual(simulation.updateFrame(0, 179, { steps: 2 }), expected);
+  assert.deepEqual(
+    simulation.updateFrame(179, 16, { steps: 1 }),
+    live.advance(179, 16, 2),
+  );
+  for (const steps of [0, -1, 0.5, 2]) {
+    assert.throws(
+      () => simulation.updateFrame(200, 40, { steps }),
+      /step count/,
+    );
+  }
+  assert.equal(simulation.elapsed, 0.2);
+  assert.equal(simulation.updateFrame(200, 10, { steps: 1 }).steps, 1);
+  assert.equal(simulation.updateFrame(210, 10, { steps: 0 }).steps, 0);
+});

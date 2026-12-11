@@ -163,6 +163,7 @@ const emptyMetrics = {
   explosionSprites: 0,
   fragmentsCreated: 0,
   completedSteps: 0,
+  gameAdvanced: 0,
 };
 export type FrameMetrics = typeof emptyMetrics;
 const metricKeys = Object.keys(emptyMetrics) as (keyof FrameMetrics)[];

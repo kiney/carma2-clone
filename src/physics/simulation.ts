@@ -4035,15 +4035,24 @@ export class VehicleSimulation {
   updateFrame(
     frameStartMs: number,
     framePeriodMs: number,
-    budget?: PhysicsCatchUpBudget,
+    budget?: PhysicsCatchUpBudget | { steps: number },
   ) {
     const window = planPhysicsFrameWindow(
       Math.round(this.elapsed * 1000),
       frameStartMs,
       framePeriodMs,
     );
+    const clock = budget && "now" in budget ? budget : undefined;
     const deadline =
-      budget && window.steps > 1 ? budget.now() + budget.maxMs : Infinity;
+      clock && window.steps > 1 ? clock.now() + clock.maxMs : Infinity;
+    const stepLimit = budget && "steps" in budget ? budget.steps : Infinity;
+    if (
+      stepLimit !== Infinity &&
+      (!Number.isInteger(stepLimit) ||
+        stepLimit > window.steps ||
+        stepLimit < Math.min(1, window.steps))
+    )
+      throw new Error("Recorded step count disagrees with physics window");
     this.frameWindowActive = true;
     this.beginCrashFrame();
     this.beginSmashEffects();
@@ -4055,7 +4064,7 @@ export class VehicleSimulation {
     this.collectingOrdinaryCrush = true;
     try {
       for (let i = 0; i < window.steps; i++) {
-        if (i > 0 && budget && budget.now() >= deadline) {
+        if (i > 0 && (i >= stepLimit || (clock && clock.now() >= deadline))) {
           stopPhysicsCatchUp(window, i);
           break;
         }

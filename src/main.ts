@@ -39,7 +39,7 @@ import { nativeOpponentViewDistance } from "./ai/proximity";
 import { nativeHasCarFallenOffWorld } from "./ai/fallen-world";
 import { NONCAR_FLAGS } from "./physics/noncar-motion";
 import { parseDefaultGravityMultiplier } from "./physics/global-gravity";
-import { BrowserGameClock } from "./game-clock";
+import { BrowserGameClock, type GameFrame } from "./game-clock";
 import { sharedNativeRandom } from "./native-random";
 import { parseStructuralSettings } from "./physics/structural";
 import {
@@ -1866,6 +1866,7 @@ async function loadRace() {
     });
     updateUpgradeFactors(player);
     simulation = new VehicleSimulation(newCollision, scene);
+    if (replayLoadSeed !== undefined) sharedNativeRandom.seed(replayLoadSeed);
     bugCapture.session();
     simulation.bugCapture = bugCapture;
     const dustCount = parseDustShades(trackText).length;
@@ -3997,6 +3998,16 @@ const catchUpBudget = {
 
 function animate(now: number) {
   requestAnimationFrame(animate);
+  runFrame(now);
+}
+
+// An isolated benchmark page supplies the recorded game clock and catch-up
+// decisions. Keep RAF and performance.now() real for the recorder and renderer.
+interface ReplaySample {
+  frame: GameFrame | null;
+  steps: number;
+}
+function runFrame(now: number, replay?: ReplaySample) {
   bugCapture.beginFrame(now, stats.ready && !loading && !paused);
   // Loading retires native resource storages before awaiting the next scene.
   // Drawing the preceding scene in that interval reuploads disposed textures
@@ -4007,12 +4018,12 @@ function animate(now: number) {
   const previousExplosions = explosions?.createdCount ?? 0;
   const previousFragments = shards?.createdCount ?? 0;
   let renderAlpha = 1;
-  const gameFrame = gameClock.sample(
-    performance.now(),
-    stats.ready && !loading && !paused,
-  );
+  const gameFrame = replay
+    ? replay.frame
+    : gameClock.sample(performance.now(), stats.ready && !loading && !paused);
   const dt = (gameFrame?.periodMs ?? 0) / 1000;
   if (gameFrame) {
+    if (metrics) metrics.gameAdvanced = 1;
     stats.gameFrames++;
     stats.framePeriodMs = gameFrame.periodMs;
     stats.gameTimeMs = gameFrame.endMs;
@@ -4130,7 +4141,7 @@ function animate(now: number) {
         const physicsWindow = simulation.updateFrame(
           gameFrame.startMs,
           gameFrame.periodMs,
-          catchUpBudget,
+          replay ? { steps: replay.steps } : catchUpBudget,
         );
         stats.physicsSkippedMs += physicsWindow.skippedMs;
         const finishStart = metrics ? performance.now() : 0;
@@ -4260,7 +4271,7 @@ function animate(now: number) {
     }
     if (player && gameFrame && !paused && cunningStuntCredits) {
       const award = cunningStunts.advance({
-        pdTimeMs: performance.now(),
+        pdTimeMs: replay ? gameFrame.totalTimeMs : performance.now(),
         driver: player.state.driver ?? (player.human ? 8 : 6),
         mass: player.properties.mass,
         bodyInertia: player.properties.inertia,
@@ -4281,7 +4292,9 @@ function animate(now: number) {
         if (awardRaceCredits(race, award.credits))
           message(`CUNNING STUNT · +${(race.credits - before) | 0} CR`);
         if (award.kind === "landing")
-          cunningStunts.recordLandingAwardPdTime(performance.now());
+          cunningStunts.recordLandingAwardPdTime(
+            replay ? gameFrame.totalTimeMs : performance.now(),
+          );
       }
     }
     if (player && gameFrame)
@@ -4614,5 +4627,19 @@ diagnosticsPanel = createDiagnosticsPanel(
   el("diagnostics"),
   readDiagnosticInput,
 );
-requestAnimationFrame(animate);
+// Only the benchmark harness installs this function before module evaluation.
+// No URL or saved user preference can switch an ordinary page to manual frames.
+const installReplay = (
+  window as Window & {
+    __c2Benchmark?: (
+      run: typeof runFrame,
+      seed: (value: number) => void,
+    ) => number | undefined;
+  }
+).__c2Benchmark;
+const replayLoadSeed =
+  typeof installReplay === "function"
+    ? installReplay(runFrame, sharedNativeRandom.seed)
+    : undefined;
+if (typeof installReplay !== "function") requestAnimationFrame(animate);
 void init();

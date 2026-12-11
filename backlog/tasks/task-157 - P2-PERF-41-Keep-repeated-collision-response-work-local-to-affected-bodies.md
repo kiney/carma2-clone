@@ -4,7 +4,7 @@ title: '[P2] PERF-41: Keep repeated collision response work local to affected bo
 status: backlog
 assignee: []
 created_date: '2026-12-11 21:15'
-updated_date: '2026-12-11 21:36'
+updated_date: '2026-12-11 22:28'
 labels:
   - PERF-41
   - priority-2
@@ -39,4 +39,6 @@ The local response scheduler still rebuilds full input, membership and joint vie
 
 <!-- SECTION:NOTES:BEGIN -->
 PERF-39 severe Eagle3 production runs on 2026-12-11 both peaked on tick 38. Response took 105.3 and 169.2 ms with 25 and 32 retry rounds. The longer run counted 104 accepted rows and 25 bodies at peak. Profile this loop first, separating refresh from contact creation, damage and numerical solves. See docs/bug-captures.md. The dominant child operation remains unknown.
+
+PERF-44 on 2026-12-11 provides a repeatable TIMBER! grid stress case in docs/replay-benchmark.md. Two runs matched all 44 frame signatures including warm-up, with maximum wall times of 512.3 and 521.9 ms. Frame 129 of run B took 426.9 ms in response with 27 retry rounds. The fresh scene generated an extra explosion versus the historical drive. Profile child operations before attributing the stall to any specific refresh pass.
 <!-- SECTION:NOTES:END -->

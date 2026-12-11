@@ -125,6 +125,11 @@ physics states, contact/damage evidence and timing, not a guaranteed full-game
 replay. Reloading the page clears unsaved history. See [capture contents,
 inspection commands and limits](docs/bug-captures.md).
 
+Use the [replay benchmark](docs/replay-benchmark.md) to compare a captured
+driving window across production builds. With a local server running,
+`npm run benchmark:replay -- FILE.c2bug --headful` measures the last two
+seconds and writes a local report with timing and state checks.
+
 The race menu uses image tiles: choose a **location**, then an individual **race
 or mission**, and a **vehicle**. Locations use the original `LOCATION` names where
 available and group event variants by their authored map series. Stock and Advanced

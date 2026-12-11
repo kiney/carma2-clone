@@ -67,6 +67,12 @@ original-derived JSON, and never write them into `carma2_orig/`.
 
 ## Comparing a capture with a later build
 
+The [replay benchmark](replay-benchmark.md) runs a selected driving window in
+an isolated production browser. It checks repeatability across builds and
+reports deviations from the original recording separately. PERF-44 adds
+`gameAdvanced` at the end of the frame schema to mark gameplay updates even
+when no physics tick was due or two consecutive game timestamps were equal.
+
 Use the recorded frame distribution as a baseline for that drive. Match the
 track, vehicle, graphics backend, drawing buffer and debugger settings. For a
 specific incident, use the nearby vehicle poses, camera positions, body count
