@@ -139,6 +139,37 @@ try {
       // Place only Eagle and camera. The authored actor and native root are
       // untouched; retain their original population coordinates.
       const targetPosition = target.object.position.clone();
+      // Exercise the real dormant matrix cache with a released FORM. Only
+      // the render camera sees the actor here. Gameplay remains far away.
+      const retained = target.presentation.instance;
+      const head = retained.bones[retained.template.form.headBone].actor;
+      const base = head.matrix.clone();
+      const clock = JSON.stringify(retained.clock);
+      const distantView = targetPosition.clone().add(new V(24, 0, 0));
+      const drawHead = () => {
+        p.updatePresentation(distantView, 48);
+        c.prepareRenderMatrices();
+        return head.matrixWorld.clone();
+      };
+      const first = drawHead();
+      if (!drawHead().equals(first)) throw Error("Idle advanced during pause");
+      // Sample only the retained render clock. Advancing the entire population
+      // here would move the test 240 ms ahead of the live game on resume.
+      const renderTime = p.lastAnimationTime;
+      p.lastAnimationTime += 240;
+      const second = drawHead();
+      p.lastAnimationTime = renderTime;
+      if (
+        second.equals(first) ||
+        !target.object.visible ||
+        nativeCharacter.body ||
+        target.active ||
+        !target.object.position.equals(targetPosition) ||
+        JSON.stringify(retained.clock) !== clock
+      )
+        throw Error(
+          "Distant FORM must move visually without native admission or transport",
+        );
       const lane = new V(Math.sin(target.heading), 0, Math.cos(target.heading));
       const carPosition = targetPosition.clone().addScaledVector(lane, -0.8);
       c.simulation.reset(c.player);
@@ -163,6 +194,10 @@ try {
       p.resetCar(c.player.state.position);
       p.nearReset = false;
       p.updatePresentation(c.camera.position, 48);
+      if (!head.matrix.equals(base))
+        throw Error(
+          "Distant head offset survived the approach to the process box",
+        );
       const d = targetPosition.clone().sub(c.camera.position);
       const state = {
         name: target.object.name,
@@ -289,6 +324,19 @@ try {
         null,
         { timeout: 3000 },
       );
+    } catch (error) {
+      report.contactFailure = await page.evaluate(() => {
+        const x = window.__pedGhostCapture;
+        return {
+          actor: x.target.object.name,
+          updates: x.updates,
+          nativeSamples: x.nativeSamples,
+          player: window.carma.player.state.position.toArray(),
+          target: x.target.object.position.toArray(),
+          diagnostics: [...x.nativeCharacter.diagnostics],
+        };
+      });
+      throw error;
     } finally {
       await page.keyboard.up("w");
       await page.evaluate(() => {

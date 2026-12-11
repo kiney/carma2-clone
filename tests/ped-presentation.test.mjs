@@ -219,3 +219,64 @@ test("legacy alive rigid transport freezes while corpse BON advances around its 
   anchors(presentation);
   presentation.dispose();
 });
+
+test("distant motion keeps feet and joint anchors, freezes with game time and yields the original pose", async (t) => {
+  const source = await assets(t);
+  if (!source) return;
+  for (const stem of ["Blokebl", "twolf"]) {
+    const template = await loadNativePedAssets(
+      source,
+      `PEDS/PEEPS/${stem}`,
+      stem,
+      "data",
+    );
+    const presenter = new NativePedPresentation(template, {
+      nextCrtInteger: () => assert.fail("idle cannot draw gameplay randomness"),
+    });
+    t.after(() => presenter.dispose());
+    const parent = new THREE.Group();
+    parent.rotation.y = 1.1;
+    parent.position.set(9, 0, -12);
+    parent.scale.set(1.3, 1, 1.3);
+    presenter.reset(input(parent));
+    const i = presenter.instance,
+      head = template.form.headBone;
+    const matrices = () => i.bones.map((b) => b.actor.matrix.toArray());
+    const original = matrices(),
+      clock = { ...i.clock },
+      poses = i.bones.map((b) => b.pose.slice());
+    presenter.presentDistant(1010, 7, 1);
+    const first = matrices();
+    assert.notDeepEqual(first[head], original[head]);
+    for (const bone of i.bones) {
+      if (!bone.index || /leg/i.test(bone.actor.name))
+        assert.deepEqual(first[bone.index], original[bone.index]);
+    }
+    if (!template.form.nonHumanoid)
+      assert.ok(
+        i.bones.some(
+          (b) =>
+            /arm/i.test(b.actor.name) &&
+            !b.actor.matrix.equals(
+              new THREE.Matrix4().fromArray(original[b.index]),
+            ),
+        ),
+      );
+    anchors(presenter);
+    presenter.presentDistant(1010, 7, 1);
+    assert.deepEqual(matrices(), first);
+    presenter.presentDistant(1800, 7, 1);
+    assert.notDeepEqual(matrices()[head], first[head]);
+    anchors(presenter);
+    assert.deepEqual(i.clock, clock);
+    assert.deepEqual(
+      i.bones.map((b) => b.pose),
+      poses,
+    );
+    presenter.presentDistant(1800, 7, 0);
+    assert.deepEqual(matrices(), original);
+    presenter.presentDistant(1800, 7, 1);
+    presenter.presentDistant(1800, 7, 0);
+    assert.deepEqual(matrices(), original);
+  }
+});

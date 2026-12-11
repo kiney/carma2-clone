@@ -2,6 +2,7 @@
  * This owns visuals only; it does not register native physics or replace the
  * legacy movement, grounding, combat or corpse owners. */
 import * as THREE from "three";
+import { DistantPedMotion } from "./ped-distant-motion";
 import type { NativePedAssets } from "./ped-native-assets";
 import type { PedVector } from "./ped-form";
 import { nativeActivePedOrientation } from "./physics/ped-active-move";
@@ -95,6 +96,7 @@ export class NativePedPresentation {
   };
   private headSignal?: "scare" | "calm";
   private lastTimeMs?: number;
+  private distantMotion?: DistantPedMotion;
   private lastHeading = NaN;
   private lastUp: PedVector = [0, 1, 0];
 
@@ -113,10 +115,24 @@ export class NativePedPresentation {
     this.group.name = `native-ped-presentation:${template.profile.formName}`;
   }
 
+  presentDistant(timeMs: number, index: number, weight: number): void {
+    if (!weight || this.dead || this.disposed || !this.group.visible) {
+      this.clearDistantMotion();
+      return;
+    }
+    this.distantMotion ??= new DistantPedMotion(this.instance);
+    this.distantMotion.update(timeMs, index, weight);
+  }
+
+  clearDistantMotion(): void {
+    this.distantMotion?.restore();
+  }
+
   /** Retain a released FORM owner's exact last visible pose for extended
    * presentation. This does not acquire PHIL or advance any animation clock. */
   captureStaticPose(source: NativePedInstance, parent: THREE.Object3D): void {
     if (this.disposed) return;
+    this.clearDistantMotion();
     const target = this.instance;
     target.rootPose.set(source.rootPose);
     target.characterOrientation = Float32Array.from(
@@ -162,6 +178,7 @@ export class NativePedPresentation {
   update(input: NativePedPresentationInput): NativePedInstanceResult {
     if (this.disposed)
       throw new Error("Native pedestrian presenter is disposed");
+    this.clearDistantMotion();
     if (
       ![
         ...input.worldPosition.toArray(),
@@ -484,6 +501,7 @@ export class NativePedPresentation {
     support: (point: THREE.Vector3) => number | null,
   ): void {
     if (!this.positioned || this.disposed || !this.instance.move) return;
+    this.clearDistantMotion();
     this.group.updateWorldMatrix(true, true);
     const oldRoot = this.instance.bones[0].actor.matrixWorld.clone();
     const inverse = this.group.matrixWorld.clone().invert();
@@ -532,6 +550,7 @@ export class NativePedPresentation {
 
   dispose(): void {
     if (this.disposed) return;
+    this.clearDistantMotion();
     // This adapter never admits PHIL bodies or lends detached ACTs. Shared
     // source geometry, textures and materials retain their asset owner.
     this.unbindEffects?.();

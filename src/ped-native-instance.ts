@@ -258,7 +258,10 @@ function result(
     completedMove,
   };
 }
-function setActorPose(actor: THREE.Group, p: Float32Array): void {
+export function applyNativePedBoneMatrix({
+  actor,
+  pose: p,
+}: NativePedInstanceBone): void {
   actor.matrix.set(
     p[0],
     p[3],
@@ -312,7 +315,7 @@ function render(instance: NativePedInstance): void {
     if (instance.detachedBoneMask & ((2 ** bone.index) >>> 0)) continue;
     const vanished = !!(instance.vanishedBoneMask & ((2 ** bone.index) >>> 0));
     bone.actor.visible = !vanished;
-    setActorPose(bone.actor, bone.pose);
+    applyNativePedBoneMatrix(bone);
   }
   instance.group.updateMatrixWorld(true);
 }

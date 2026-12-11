@@ -65,6 +65,23 @@ Captures can contain original-game-derived collision geometry. Keep them local
 or in ignored `artifacts/`; `*.c2bug` is ignored. Never commit captures or decoded
 original-derived JSON, and never write them into `carma2_orig/`.
 
+## Comparing a capture with a later build
+
+Use the recorded frame distribution as a baseline for that drive. Match the
+track, vehicle, graphics backend, drawing buffer and debugger settings. For a
+specific incident, use the nearby vehicle poses, camera positions, body count
+and contact or effect counts to check how closely a fresh scene matches.
+Compare two builds with the same setup, warm-up and measurement window.
+Report callback wall time and actual delivery intervals separately.
+
+The TIMBER! pedestrian check used the recorded stop plus orientation read
+from the still-open debugger. A fresh race at that location reproduced two
+failed preparations on the same population identities. It did not recover
+the five stuck actors, their prior trajectories or the full damage history.
+Use such samples to test a particular mechanism. Replaying key transitions
+alone cannot reproduce several minutes of traffic, AI, contacts or browser
+scheduling. Actual frame times have to be measured again on each build.
+
 ## Reading a downloaded file
 
 ```sh

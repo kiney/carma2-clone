@@ -63,7 +63,7 @@ export function prepareSceneMatrices(
     child.updateWorldMatrix(false, false);
     for (const actor of child.children) {
       if (actor.visible && dormantPedestrians?.actors.has(actor)) {
-        // This source-owned inactive population pose has no advancing limbs.
+        // Distant idle motions refresh changed limb branches directly.
         // Parent/root movement and reset/ownership revisions refresh it fully.
         prepareDormantPedestrian(actor, dormantPedestrians.revision);
         continue;

@@ -872,6 +872,7 @@ export class PedestrianSystem {
     character.flags = (character.flags | this.population.flags(actor)) >>> 0;
     if (character.body) character.body.pedestrianFlags = character.flags;
     ped.nativeCountingCharacter = character;
+    ped.presentation?.clearDistantMotion();
     this.nativeCountingOwners.set(owner, { ped, character });
     this.dormantRenderActors.delete(actor);
     this.presentationRevision++;
@@ -2950,7 +2951,7 @@ export class PedestrianSystem {
   }
 
   /** Presentation alone may expose retained distant poses. Processing, combat
-   * eligibility, movement and animation still use the original active flag. */
+   * eligibility, movement and native animation still use the active flag. */
   updatePresentation(
     cameraPosition: THREE.Vector3,
     visualDistance: number,
@@ -2963,7 +2964,8 @@ export class PedestrianSystem {
     // envelope; include group scaling without traversing any limb hierarchy.
     sphere.radius = 2 * this.group.matrixWorld.getMaxScaleOnAxis();
     const distance = Math.max(0, visualDistance) + sphere.radius;
-    for (const ped of this.peds) {
+    for (let index = 0; index < this.peds.length; index++) {
+      const ped = this.peds[index];
       // An exhausted native slot must not become a visible, unhittable nearby
       // substitute. Far retained poses remain the presentation-only extension.
       if (
@@ -2971,14 +2973,17 @@ export class PedestrianSystem {
         !this.nativeBridge.canShowRetained(ped)
       ) {
         ped.object.visible = false;
+        ped.presentation?.clearDistantMotion();
         continue;
       }
       // Native transport may reparent and animate this actor independently.
       if (
         this.nativeBridge?.admitted(ped) ||
         (ped.nativeCountingCharacter && !this.nativeBridge?.owns(ped))
-      )
+      ) {
+        ped.presentation?.clearDistantMotion();
         continue;
+      }
       sphere.center
         .copy(ped.object.position)
         .applyMatrix4(this.group.matrixWorld);
@@ -2988,8 +2993,35 @@ export class PedestrianSystem {
           (sphere.center.distanceToSquared(cameraPosition) <=
             distance * distance &&
             (!frustum || frustum.intersectsSphere(sphere))));
-      if (ped.object.visible && !ped.active)
+      if (ped.object.visible && !ped.active) {
         this.dormantRenderActors.add(ped.object);
+        if (
+          ped.alive &&
+          ped.presentation &&
+          this.lastAnimationTime !== undefined
+        ) {
+          // Fade to the exact retained pose at the native box, including its
+          // reduced vertical extent. Only gameplay updates advance this time.
+          const pos = ped.object.position;
+          const extent = Math.max(
+            Math.abs(pos.x - cameraPosition.x),
+            Math.abs(pos.y - cameraPosition.y) / 0.6,
+            Math.abs(pos.z - cameraPosition.z),
+          );
+          const weight = THREE.MathUtils.smoothstep(
+            extent / this.nativeProcessDistance,
+            1,
+            1.4,
+          );
+          ped.presentation.presentDistant(
+            this.lastAnimationTime,
+            index,
+            weight,
+          );
+          continue;
+        }
+      }
+      ped.presentation?.clearDistantMotion();
     }
   }
 

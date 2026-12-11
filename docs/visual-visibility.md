@@ -23,18 +23,52 @@ epoch changes, mode transitions, failed placement/relocation and mismatched
 poses invalidate it. Gameplay consumers, including oil admission, see native
 visibility. Physics never runs for an opponent merely because it is rendered.
 
-Inactive pedestrians retain their last authored/procedural pose. They become
-visible without advancing movement, animation, RNG or damage. Visible stationary
-limb hierarchies reuse prepared matrices; parent/root changes, activation,
-reset and native transport ownership invalidate that certificate. Native-owned
+Inactive pedestrians retain their last authored pose as a base. Native-owned
 transported characters keep their external animation and visibility ownership.
-Future animation of inactive limbs must invalidate this certificate too.
+Remote opponents use native path-following poses without full suspension.
+Native rematerialization may adjust the pose. Extended views can reveal limits
+in the original scenery and backdrop.
 
-Limitations: distant pedestrians do not acquire new animation while native
-processing sleeps. Remote opponents use native path-following poses without
-full suspension; native rematerialization may adjust the pose. Extended views
-can reveal limits in the original scenery/backdrop. This change does not claim
-to solve every remaining frame-time spike (PERF-01).
+## Distant pedestrian motion (PED-16, 2026-12-11)
+
+The browser adds an idle gesture to retained, visible, living FORM actors.
+Humans turn their heads and move alternating arms. Animals turn their heads.
+There is no walking displacement. Feet stay put and a retained mid-stride
+stance can still be apparent. Unsupported skeletons retain the base pose.
+
+The FORM supplies the head index, limb hierarchy and attachment points.
+Recognized BIPED shoulders use the authored left and right Arm1 chains.
+The actors are flat siblings, so each joint rotation carries its descendants
+around the same pivot in presentation-group coordinates. The renderer reads
+each original bone pose afresh and updates only changed branches. The root
+matrix certificate still covers stationary branches. Clearing the gesture
+restores the bone matrices before any new base pose or ownership transition.
+
+Samples use staggered 100 ms intervals on the gameplay clock. Distance fades
+the amplitude smoothly between 1.4 and 1.0 times the process box extents.
+Paused time does not advance the gesture. No random draws, native animation
+ticks, pedestrian admission, collision bodies or gameplay position changes
+are required. The existing active-owner path handles nearby actors, including
+the [raw floor correction](c2-ped-proximity-re.md#ped-15-ordinary-gameplay-fallback).
+
+Tests cover human and animal joints, fixed feet, culling, pause, clock and
+random stream isolation. The Stock and Advanced keyboard contact cases also
+check distant motion through the matrix cache and restoration on approach.
+
+A short production Chromium run on AMD Radeon gfx1150 via ANGLE OpenGL 4.6
+used a 3223 × 1727 buffer and the TIMBER! stop described in
+[bug captures](bug-captures.md#comparing-a-capture-with-a-later-build).
+The comparison alternated gesture updates and holding the last pose in one
+race. The steady view had 88 dormant actors and 2,152 draw calls throughout.
+
+| Sampling | Frames | Presentation median / p95 | Callback wall median / p95 | End-to-end interval median / p95 | Mean FPS |
+| -------- | -----: | ------------------------: | -------------------------: | -------------------------------: | -------: |
+| Moving   |     37 |              0.5 / 1.2 ms |             29.1 / 69.0 ms |                   31.1 / 71.3 ms |     26.8 |
+| Held     |     36 |              0.2 / 0.4 ms |             31.8 / 70.9 ms |                   33.7 / 72.7 ms |     25.2 |
+
+Intervals run between successive callback ends. The extra presentation cost
+was small relative to frame time variation. This sample cannot establish an
+FPS improvement or explain the median during the original drive.
 
 ## Nearby admission correction (PED-10, 2026-10-29)
 

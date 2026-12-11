@@ -340,3 +340,52 @@ test("reset and disposal invalidate retained presentation generations", async (t
   assert.equal(peds.dormantRenderActors.size, 0);
   assert.equal(peds.renderActors.size, 0);
 });
+
+test("distant motion fades at process extents and skips dead, vanished and culled actors", async (t) => {
+  const { peds, actor, draws } = await fixture(t);
+  const camera = new THREE.Vector3();
+  actor.position.set(0, 0, -24);
+  peds.update(
+    0.04,
+    { position: camera, yaw: 0, speed: 0 },
+    { cameraPosition: camera, gameTimeMs: 1234 },
+  );
+  const ped = peds.peds[0],
+    beforeDraws = draws();
+  let sample;
+  ped.presentation = {
+    presentDistant(time, index, weight) {
+      sample = { time, index, weight };
+    },
+    clearDistantMotion() {
+      sample = null;
+    },
+    dispose() {},
+  };
+  const show = () => peds.updatePresentation(camera, 48, frontFrustum());
+  show();
+  assert.deepEqual(sample, { time: 1234, index: 0, weight: 1 });
+  actor.position.z = -14.4;
+  show();
+  assert.ok(Math.abs(sample.weight - 0.5) < 1e-6);
+  actor.position.z = -12;
+  show();
+  assert.equal(sample.weight, 0);
+  actor.position.z = -24;
+  ped.alive = false;
+  show();
+  assert.equal(sample, null);
+  assert.equal(actor.visible, true);
+  ped.alive = true;
+  ped.vanished = true;
+  show();
+  assert.equal(sample, null);
+  assert.equal(actor.visible, false);
+  ped.vanished = false;
+  actor.position.z = 24;
+  show();
+  assert.equal(sample, null);
+  assert.equal(actor.visible, false);
+  assert.equal(peds.hits, 0);
+  assert.equal(draws(), beforeDraws);
+});
