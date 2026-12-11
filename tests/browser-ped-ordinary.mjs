@@ -677,7 +677,6 @@ try {
         lifecycle: system.nativeLifecycle,
         count: system.count,
         groupCounts: [...system.groupCounts],
-        actors: [...system.renderActors],
         bodies: c.simulation.pedBodies.length,
       };
     });

@@ -298,6 +298,7 @@ export class OrdinaryPedSteering {
       action,
       suicidal: false,
       exclusionSpec: resolved.spec,
+      rawFloorEdges: "world",
       readIndexedFace: (face) => this.support.readIndexedFace(face),
       readPreparedGroupVertices: (face, indexed) =>
         this.support.readPreparedGroupVertices(face, indexed),

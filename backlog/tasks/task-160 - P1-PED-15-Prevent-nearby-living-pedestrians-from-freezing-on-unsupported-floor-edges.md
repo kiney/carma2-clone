@@ -3,9 +3,10 @@ id: TASK-160
 title: >-
   [P1] PED-15: Prevent nearby living pedestrians from freezing on unsupported
   floor edges
-status: next
+status: done
 assignee: []
 created_date: '2026-12-11 21:45'
+updated_date: '2026-12-11 21:58'
 labels:
   - PED-15
   - priority-1
@@ -30,7 +31,19 @@ Reproduced on the Stock TIMBER! Eagle 3 Blue playtest at game time 169891 ms on 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Reproduce repeated failed preparation on a finite excluded floor with a negative group, with a working neighboring pedestrian as control. Confirm the per-visit cause and verify motion and animation can progress over repeated visits.
-- [ ] #2 Implement a safe, bounded gameplay fallback with valid coordinate-space handling. Do not dereference invalid groups or map them arbitrarily to group zero. Preserve edge avoidance, grounding, fear, contact, recovery and kill ownership. Document any modern behavior.
-- [ ] #3 Validate TIMBER! and a second scene with nearby actors, stale clock counts, frame-time distribution and ordinary hit regressions. Keep the active process box and the paused player scene intact.
+- [x] #1 Reproduce repeated failed preparation on a finite excluded floor with a negative group, with a working neighboring pedestrian as control. Confirm the per-visit cause and verify motion and animation can progress over repeated visits.
+- [x] #2 Implement a safe, bounded gameplay fallback with valid coordinate-space handling. Do not dereference invalid groups or map them arbitrarily to group zero. Preserve edge avoidance, grounding, fear, contact, recovery and kill ownership. Document any modern behavior.
+- [x] #3 Validate TIMBER! and a second scene with nearby actors, stale clock counts, frame-time distribution and ordinary hit regressions. Keep the active process box and the paused player scene intact.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Reproduce repeated failed preparation and verify the negative-group branch with a neighbor control. Use validated world triangles for raw excluded-floor edges only in ordinary gameplay. Check motion, ground and contact tests and compare isolated TIMBER! and a second production scene without changing the live page.
+<!-- SECTION:PLAN:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Ordinary pedestrian steering and recovery preview now test finite world-space entry edges on raw excluded floors. The strict scanner retains its native diagnostic. Three failing tests passed after the change, with 40 focused checks green. Isolated production TIMBER! saw two steering failures before and zero after. Stock and Advanced ordinary and exceptional contacts passed. Both builds reproduced the independent sequential recovery issue recorded under PED-17. See docs/c2-ped-proximity-re.md.
+<!-- SECTION:FINAL_SUMMARY:END -->

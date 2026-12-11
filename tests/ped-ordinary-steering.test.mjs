@@ -448,22 +448,39 @@ test("supported steering leaves actual BON root displacement and passive velocit
   }
 });
 
-test("actual excluded raw-group floor reports missing native storage and clears readiness", () => {
-  const h = host();
+test("raw excluded floors let ordinary owners advance alongside an unaffected control", () => {
+  const subject = host(),
+    control = host();
   try {
-    h.ped.spec.exclusions = ["road"];
-    h.steering.options.resolveMaterial = () => h.world.material;
-    const result = h.steering.prepare(h.context());
-    assert.equal(result.status, "provider-required");
-    assert.ok(
-      result.requiredProviders.includes(
-        "source-proximity-unchecked-negative-prepared-group-storage",
-      ),
+    subject.ped.spec.exclusions = ["road"];
+    subject.steering.options.resolveMaterial = () => subject.world.material;
+    for (const h of [subject, control]) h.enable();
+    const starts = [subject, control].map(
+      (h) => h.context().instance.rootPose[9],
     );
-    assert.equal(h.steering.ready(h.owner), false);
-    assert.equal(h.process.faceCache.selectedFace, null);
+    const visits = [];
+    for (let time = 1100; time <= 1400; time += 100) {
+      for (const h of [subject, control]) {
+        const [visit] = h.runtime.prepareFrame(h.outerFrame(time));
+        visits.push([visit.pose.status, h.context().instance.clock.lastTimeMs]);
+      }
+    }
+    assert.deepEqual(
+      visits,
+      [1100, 1200, 1300, 1400].flatMap((t) => [
+        ["complete", t],
+        ["complete", t],
+      ]),
+    );
+    for (const [i, h] of [subject, control].entries()) {
+      assert.equal(h.steering.ready(h.owner), true);
+      assert.equal(h.process.faceCache.selectedFace.nativeGroup, -1);
+      assert.notEqual(h.context().instance.rootPose[9], starts[i]);
+      assert.equal(h.context().instance.rootPose[10], 0.25);
+    }
   } finally {
-    h.dispose();
+    subject.dispose();
+    control.dispose();
   }
 });
 
@@ -745,7 +762,7 @@ test("recovery movement wrappers expose canonical process and retain the selecte
   }
 });
 
-test("recovery preflight stages native negative-group scan without changing canonical owners, faces or CRT", () => {
+test("recovery preflight handles raw floor edges without changing canonical owners, faces or CRT", () => {
   const h = host();
   try {
     h.steering.prepare(h.context());
@@ -773,14 +790,10 @@ test("recovery preflight stages native negative-group scan without changing cano
         h.steering.grounding.pool.order(capacity),
       ),
       crt = sharedNativeRandom.state;
-    assert.deepEqual(h.steering.preflightRecovery(ctx, [0, 0, 1], 4), [
-      "source-proximity-unchecked-negative-prepared-group-storage",
-    ]);
+    assert.deepEqual(h.steering.preflightRecovery(ctx, [0, 0, 1], 4), []);
     h.ped.spec.exclusionFlags = [1];
     assert.deepEqual(h.steering.preflightRecovery(ctx, [0, 0, 1], 1), []);
-    assert.deepEqual(h.steering.preflightRecovery(ctx, [0, 0, 1], 4), [
-      "source-proximity-unchecked-negative-prepared-group-storage",
-    ]);
+    assert.deepEqual(h.steering.preflightRecovery(ctx, [0, 0, 1], 4), []);
     assert.deepEqual(h.process.storage, storage);
     assert.equal(h.process.faceCache, slot);
     assert.deepEqual(slot.faces, faces);

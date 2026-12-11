@@ -51,9 +51,10 @@ export interface NativePedProximityInput<F extends NativePedProximityFace> {
   /** Read-only actual ACT->MODEL identity and raw/prepared face-index lookup.
    * Never key the native scratch cache by actor or material name. */
   readIndexedFace?: (face: F) => NativePedProximityIndexResult;
-  /** Read-only MODEL-local prepared group vertex lookup, without world transform.
-   * Installed excluded-floor code indexes g even when g<0; that unchecked memory
-   * access is explicitly unsupported here, never replaced by raw/world vertices. */
+  /** Gameplay can intersect collected world triangles for unprepared floors.
+   * Omit for the strict installed scanner, which reports the invalid lookup. */
+  rawFloorEdges?: "world";
+  /** Read-only MODEL-local prepared group vertex lookup, without world transform. */
   readPreparedGroupVertices?: (
     face: F,
     indexed: NativePedProximityIndices,
@@ -183,6 +184,37 @@ function planesFor(
     { n: vector(floor.normal), d: scalar(floor.constant) },
   ];
 }
+/** Browser steering for raw floors. Test entry into the finite triangle in
+ * world XZ. A pedestrian already on the material must be able to leave it.
+ * The native prepared-group routine below assumes different coordinates. */
+function rawFloorEntry(
+  p: PedVector,
+  flat: PedVector,
+  face: NativePedProximityFace,
+) {
+  const { a, b, c } = face;
+  const area = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+  if (!area) return;
+  const points = [a, b, c];
+  let best: { t: number; n: PedVector } | undefined;
+  for (let i = 0; i < 3; i++) {
+    const start = points[i],
+      end = points[(i + 1) % 3];
+    const dx = end[0] - start[0],
+      dz = end[2] - start[2];
+    const det = flat[0] * dz - flat[2] * dx;
+    if (!(det * area < 0) || Math.abs(det) < 1e-10) continue;
+    const x = start[0] - p[0],
+      z = start[2] - p[2];
+    const t = (x * dz - z * dx) / det,
+      u = (x * flat[2] - z * flat[0]) / det;
+    if (t < 0 || t > 20 || u < 0 || u > 1 || (best && t >= best.t)) continue;
+    const sign = Math.sign(area);
+    best = { t, n: [sign * dz, 0, -sign * dx] };
+  }
+  return best;
+}
+
 function edgeIntersection(
   p: PedVector,
   flat: PedVector,
@@ -387,20 +419,26 @@ export function rescanNativePedProximity<F extends NativePedProximityFace>(
       });
     if (!anySide(0) || !anySide(1) || !anySide(2)) continue;
     if (excludedFloor) {
-      if (face.nativeGroup < 0)
-        return result(best, [
-          "source-proximity-unchecked-negative-prepared-group-storage",
-        ]);
-      if (!input.readPreparedGroupVertices)
-        return result(best, [
-          "source-proximity-prepared-group-local-vertices-provider",
-        ]);
-      const edges = input.readPreparedGroupVertices(original, indexed);
-      if (edges.kind === "provider-required")
-        return result(best, [edges.requiredProvider]);
-      if (edges.vertices.length !== 3)
-        throw new Error("Native proximity requires three prepared vertices");
-      const edge = edgeIntersection(p, flat, edges.vertices);
+      let edge;
+      if (face.nativeGroup < 0) {
+        if (input.rawFloorEdges !== "world")
+          return result(best, [
+            "source-proximity-unchecked-negative-prepared-group-storage",
+          ]);
+        edge = rawFloorEntry(p, flat, face);
+        if (!edge) continue;
+      } else {
+        if (!input.readPreparedGroupVertices)
+          return result(best, [
+            "source-proximity-prepared-group-local-vertices-provider",
+          ]);
+        const edges = input.readPreparedGroupVertices(original, indexed);
+        if (edges.kind === "provider-required")
+          return result(best, [edges.requiredProvider]);
+        if (edges.vertices.length !== 3)
+          throw new Error("Native proximity requires three prepared vertices");
+        edge = edgeIntersection(p, flat, edges.vertices);
+      }
       if (!(edge.t < best)) continue;
       best = f(edge.t);
       storeVector(0xa4, edge.n);

@@ -37,9 +37,11 @@ it adds no second movement, corpse launch or speed-based sleep timer.
 The installed proximity scanner admits a raw negative MAT group at
 `4cff35..4cff51`, then can index prepared groups unchecked at
 `4d0534..4d053e`. That is an original out-of-bounds path, not permission to
-substitute group0. The browser reports
+substitute group0. The strict scanner reports
 `source-proximity-unchecked-negative-prepared-group-storage` before process,
 face, root, move or CRT changes. Existing exact scanner captures remain valid.
+Ordinary gameplay now uses [bounded world-edge checks](c2-ped-proximity-re.md#ped-15-ordinary-gameplay-fallback)
+for this case.
 
 Fresh passive physical initializers have no selected volume. Passive preparation
 does not select one. Activation resets the automatic candidate/depth through

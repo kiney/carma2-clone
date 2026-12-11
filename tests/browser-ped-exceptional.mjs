@@ -571,9 +571,6 @@ try {
                   runtime.characters.length === initialOwnerCount &&
                   runtime.characters.includes(character) &&
                   system.renderActors.has(owner),
-                // Admission can expose the original unchecked negative-group
-                // lookup documented in ped07-production-integration.md. Keep
-                // that evidence separate from failures introduced by contact.
                 initialDiagnostics,
                 newDiagnostics: [...character.diagnostics].filter(
                   (entry) => !initialDiagnostics.includes(entry),
@@ -696,13 +693,9 @@ try {
         `${label}: finite resources and original population identity`,
       );
       assert.deepEqual(
-        result.initialDiagnostics.filter(
-          (entry) =>
-            entry !==
-            "source-proximity-unchecked-negative-prepared-group-storage",
-        ),
+        result.initialDiagnostics,
         [],
-        `${label}: admission baseline contains only the documented source proximity lookup limitation`,
+        `${label}: admission and ordinary floor steering complete before contact`,
       );
       assert.deepEqual(
         result.newDiagnostics,

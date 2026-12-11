@@ -549,3 +549,38 @@ test("original Stock/Advanced authored human and dog widths drive the finite sou
     }
   }
 });
+
+test("gameplay intersects finite world edges of translated raw floors, independent of winding", () => {
+  for (const reverse of [false, true]) {
+    const ctx = setup();
+    excluded(ctx);
+    const points = [
+      [-26, 1, 18],
+      [-26, 1, 22],
+      [-30, 1, 20],
+    ];
+    if (reverse) points.reverse();
+    Object.assign(ctx.face, {
+      nativeGroup: -1,
+      a: points[0],
+      b: points[1],
+      c: points[2],
+      constant: 1,
+    });
+    ctx.input.rootPosition = [-24, 1.5, 20];
+    ctx.input.direction = [-1, 0, 0];
+    ctx.input.rawFloorEdges = "world";
+    ctx.input.readPreparedGroupVertices = () =>
+      assert.fail("no prepared group exists");
+    const result = scan(ctx);
+    assert.equal(result.status, "complete");
+    assert.equal(result.state.flags, 8);
+    assert.equal(result.distance, 2);
+    numbers(result.state.position, [-26, 1.5, 20]);
+    numbers(result.state.normal, [1, 0, 0]);
+    ctx.input.rootPosition = [-27, 1.5, 20];
+    assert.equal(scan(ctx).state.flags, 0, "can leave an excluded floor");
+    ctx.input.rootPosition = [-24, 1.5, 22.5];
+    assert.equal(scan(ctx).state.flags, 0, "no infinite edge extension");
+  }
+});

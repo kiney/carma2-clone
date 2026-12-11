@@ -121,10 +121,43 @@ but the later excluded-floor branch unconditionally indexes
 world-vertex fallback exists. A safe synthetic allocation before the group
 array proved that g=-1 consumes that preceding storage. The current updateable
 track collector emits g=-1, so a finite excluded floor may reach this installed
-unchecked access. The kernel returns
+unchecked access. By default the strict scanner returns
 `source-proximity-unchecked-negative-prepared-group-storage`; it does not
 fabricate group0 or permit an arbitrary JS provider to hide native invalid
 memory. Actual positive-group preparation remains a required source owner.
+
+## PED-15 ordinary gameplay fallback
+
+Ordinary steering and recovery preview opt into `rawFloorEdges: "world"`.
+This is a deliberate browser behavior for negative groups. An unsupported
+excluded floor used to abort preparation before the animation clock advanced.
+The next visit could hit the same triangle without ever moving away.
+
+After material, index and plane checks, intersect the horizontal direction
+with the three finite edges of the collected world triangle. Use the nearest
+forward entry within 20 units and the outward XZ normal, independent of
+winding. Skip parallel edges and degenerate projections. An owner already
+inside can leave. Raw indices still require a valid MODEL face. Prepared
+groups retain the original local-coordinate path. Preview and actual steering
+use the same decision. Preview leaves the canonical process and RNG untouched.
+
+The original TIMBER! playtest had five living active owners with stale clocks
+and 83–919 identical consecutive committed positions. In a procedural repeat,
+the affected clock stayed at 1000 ms over four visits while a control advanced.
+Both now reach 1400 ms with real root displacement. A translated triangle test
+checks winding, the contact normal, exit and finite segment limits.
+
+Short serial Chromium production checks used Playwright, ANGLE AMD Radeon
+gfx1150 OpenGL 4.6 at 3223 × 1727. A fresh Eagle 3 Blue was positioned near
+the recorded TIMBER! stop. This recreated the view with 21 nearby owners,
+without restoring the original traffic, damage or pedestrian history.
+Before the fix, owners 253 and 262 each hit the same failed preparation once.
+The new build saw zero failures. Both short runs ended with zero living
+admitted clocks older than 300 ms. Nice Beaver also had zero failures and
+zero stale clocks. Over roughly 2.65 s after 500 ms warm-up, TIMBER! callback
+wall p50/p95/max changed from 32.8/51.7/57.0 to 31.4/56.0/73.6 ms.
+Nice Beaver measured 27.8/46.7/61.4 ms after the change. These functional
+checks cannot establish a frame-rate improvement.
 
 ## Source caller boundary
 
