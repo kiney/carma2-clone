@@ -9,6 +9,8 @@ export interface LocalResponseDiagnostics {
   consideredBodies?: number;
   activeRoots?: number;
   inputScans?: number;
+  inputVisits?: number;
+  stablePreparations?: number;
   responseChangedBodies?: number;
   retryExhaustions?: number;
   normalResponseSolves?: number;
@@ -50,11 +52,15 @@ export interface LocalResponseHost<Body extends RigidBody> {
   /** Optional producer protocol: advances for every input/roster mutation in
    * world collection. Unknown providers omit it and retain full inspection. */
   worldCollectionVersion?(): unknown;
+  /** Covers pair discovery and preparation together. Geometry can join
+   * contact rings without mutating any response input. */
+  preparationVersion?(): unknown;
   emptyPreparationIsPure?: boolean;
   predict(
     roster: Body[],
     changed: boolean,
     inputs: ReadonlyMap<Body, object>,
+    joints: RigidJoint[],
   ): void;
   worldRows(body: Body): readonly Contact[];
   pairRows(
@@ -86,6 +92,8 @@ export function runLocalResponses<Body extends RigidBody>(
   const pending = new Set<Body>();
   const admitted = new Set<RigidBody>();
   const oldX = new Map<RigidBody, number>();
+  const indices = new Map<RigidBody, number>();
+  const parents = new Map<RigidBody, RigidBody>();
   let roster: Body[] = [],
     joints: RigidJoint[] = [],
     version: unknown;
@@ -104,17 +112,22 @@ export function runLocalResponses<Body extends RigidBody>(
   };
   const refresh = (initial = false) => {
     const next = host.roster();
-    const alive = new Set(next);
     const changed = new Set<Body>();
     const rosterChanged =
       next.length !== roster.length ||
       next.some((body, i) => body !== roster[i]);
-    for (const body of roster)
-      if (!alive.has(body)) {
-        membership.get(body)?.delete(body);
-        membership.delete(body);
-        pending.delete(body);
-      }
+    if (rosterChanged) {
+      indices.clear();
+      next.forEach((body, index) => indices.set(body, index));
+      for (const body of roster)
+        if (!indices.has(body)) {
+          membership.get(body)?.delete(body);
+          membership.delete(body);
+          pending.delete(body);
+        }
+      // Some hosts reuse their roster array across registration callbacks.
+      roster = next.slice();
+    }
     const states = new Map<RigidBody["state"], Body>();
     const nextInputs = new Map<Body, object>();
     for (const body of next) {
@@ -132,10 +145,12 @@ export function runLocalResponses<Body extends RigidBody>(
       if (inputs.get(body) !== token) changed.add(body);
     }
     joints = host.joints();
+    parents.clear();
     // External fixed anchors are distinct constructor identities; they do not
     // unite all world contacts. Multiple children of one anchor share a tree.
     const external = new Map<RigidBody, Body>();
     for (const joint of joints) {
+      if (!parents.has(joint.child)) parents.set(joint.child, joint.parent);
       if (membership.has(joint.parent)) join(joint.parent, joint.child);
       else {
         const prior = external.get(joint.parent);
@@ -161,11 +176,11 @@ export function runLocalResponses<Body extends RigidBody>(
       }
     }
     count("inputScans");
+    count("inputVisits", next.length);
     if (!initial) count("responseChangedBodies", changed.size);
     predictionChanged ||=
       initial || rosterChanged || changed.size > 0 || worldChanged;
     inputs = nextInputs;
-    roster = next;
     version = nextVersion;
     return { changed, rosterChanged, worldChanged };
   };
@@ -177,28 +192,34 @@ export function runLocalResponses<Body extends RigidBody>(
   // Counts belong to a seed's entire tick, including conditional restarts;
   // this is a bounded browser adaptation of native local/traversal loops.
   const attempts = new Map<Body, number>();
+  // Select the stable minimum once. Tied children keep pending insertion
+  // order, including trees whose external anchor has no roster index.
+  const root = (body: RigidBody): RigidBody => {
+    if (!parents.has(body)) return body;
+    const visited = new Set<RigidBody>();
+    while (!visited.has(body)) {
+      visited.add(body);
+      const parent = parents.get(body);
+      if (!parent) break;
+      body = parent;
+    }
+    return body;
+  };
   while (pending.size) {
-    const root = (body: RigidBody): RigidBody => {
-      const visited = new Set<RigidBody>();
-      while (!visited.has(body)) {
-        visited.add(body);
-        const parent = joints.find((joint) => joint.child === body)?.parent;
-        if (!parent) break;
-        body = parent;
+    let seed: Body | undefined,
+      minX = Infinity,
+      minIndex = Infinity;
+    for (const body of pending) {
+      if (!membership.has(body) || body.properties.immovable) continue;
+      const owner = root(body);
+      const x = oldX.get(owner) ?? owner.state.position.x;
+      const index = indices.get(owner) ?? -1;
+      if (!seed || x < minX || (x === minX && index < minIndex)) {
+        seed = body;
+        minX = x;
+        minIndex = index;
       }
-      return body;
-    };
-    const seed = [...pending]
-      .filter((body) => membership.has(body) && !body.properties.immovable)
-      .sort((a, b) => {
-        const aa = root(a),
-          bb = root(b);
-        return (
-          (oldX.get(aa) ?? aa.state.position.x) -
-            (oldX.get(bb) ?? bb.state.position.x) ||
-          roster.indexOf(aa as Body) - roster.indexOf(bb as Body)
-        );
-      })[0];
+    }
     if (!seed) break;
     let failures = 0;
     for (;;) {
@@ -209,7 +230,7 @@ export function runLocalResponses<Body extends RigidBody>(
       }
       attempts.set(seed, used + 1);
       if (used) count("retryRounds");
-      host.predict(roster, predictionChanged, inputs);
+      host.predict(roster, predictionChanged, inputs, joints);
       predictionChanged = false;
       let rows: Contact[] = [];
       let collectionStable = false;
@@ -259,6 +280,7 @@ export function runLocalResponses<Body extends RigidBody>(
             collectionStable = false;
             break;
           }
+          const preparationVersion = host.preparationVersion?.();
           const discoveries = host.pairRows(roster, new Set(batch), pairKeys);
           for (const row of discoveries)
             if (!pairKeys.has(row.a)) pairKeys.set(row.a, new Set());
@@ -271,6 +293,15 @@ export function runLocalResponses<Body extends RigidBody>(
           for (const row of prepared) if (row.b) join(row.a, row.b);
           rows.push(...prepared);
           if (
+            preparationVersion !== undefined &&
+            Object.is(preparationVersion, host.preparationVersion?.()) &&
+            Object.is(version, host.worldVersion())
+          ) {
+            count("stablePreparations");
+            continue;
+          }
+          if (
+            !host.preparationVersion &&
             host.emptyPreparationIsPure &&
             !preparationRows.length &&
             !prepared.length
@@ -294,18 +325,17 @@ export function runLocalResponses<Body extends RigidBody>(
           }
           attempts.set(seed, consumed + 1);
           count("retryRounds");
-          host.predict(roster, predictionChanged, inputs);
+          host.predict(roster, predictionChanged, inputs, joints);
           predictionChanged = false;
         }
       }
       const ring = membership.get(seed);
       if (!ring || !collectionStable) break;
       // A removed registered body must not become an external world anchor.
-      const alive = new Set(roster);
       rows = rows.filter(
         (row) =>
-          alive.has(row.a as Body) &&
-          (!row.b || !admitted.has(row.b) || alive.has(row.b as Body)),
+          indices.has(row.a) &&
+          (!row.b || !admitted.has(row.b) || indices.has(row.b)),
       );
       const ringJoints = joints.filter((joint) =>
         ring.has(joint.child as Body),
@@ -347,12 +377,7 @@ export function runLocalResponses<Body extends RigidBody>(
       if (result.positiveJointImpulse) count("jointResponseSolves");
       if (!positiveNormal && !result.positiveJointImpulse)
         count("zeroResponseSolves");
-      const positive =
-        result.positiveJointImpulse ||
-        result.impacts.some(
-          (row) =>
-            row.solverAccepted && row.sourceType !== 9 && row.normalImpulse > 0,
-        );
+      const positive = result.positiveJointImpulse || positiveNormal;
       // Exact zero-response fixed point avoids repeating joint-only callbacks.
       // Accepted positive stresses/restarts never use this early termination.
       if (

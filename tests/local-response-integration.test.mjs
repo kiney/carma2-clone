@@ -20,6 +20,7 @@ import { transformHull } from "../src/physics/geometry.ts";
 import { createNonCarBody } from "../src/physics/noncar-body.ts";
 import { parseNonCarMechanics } from "../src/noncars.ts";
 import { buildBoxHull } from "../src/physics/box-hull.ts";
+import { sealCollisionHulls } from "../src/physics/immutable-hulls.ts";
 
 function corner() {
   const scene = new Group();
@@ -158,12 +159,12 @@ for (const name of ["EAGLE3", "cerby"])
     finiteMotion(car);
   });
 
-function prop(x, awake, vx = 0) {
+function prop(x, awake, vx = 0, index = 7) {
   const actor = new Group();
   actor.name = "&07c0001.ACT";
   actor.position.set(x, 1, 0);
   const mechanics = parseNonCarMechanics(
-    "101\n7\n0,0,0\n0,-.1,0\n1\nbox\n-.1,-.1,-.1\n.1,.1,.1\n.1,2\n.2,.2,.2\n0\n0\n0\nINFINITE_I\nOBJECT_FRICTION\n0\nIGNORE_WORLD_COLLISIONS\nEND",
+    `101\n${index}\n0,0,0\n0,-.1,0\n1\nbox\n-.1,-.1,-.1\n.1,.1,.1\n.1,2\n.2,.2,.2\n0\n0\n0\nINFINITE_I\nOBJECT_FRICTION\n0\nIGNORE_WORLD_COLLISIONS\nEND`,
   );
   const body = createNonCarBody(actor, mechanics);
   body.motor.sleeping = !awake;
@@ -236,4 +237,119 @@ test("a callback replacement of a registered sleeping third hull is discovered b
   } finally {
     sim.dispose();
   }
+});
+
+test("resting cars and 32 sealed props add no bounds refresh or structural sync to a two-body response", async (t) => {
+  const cars = [];
+  for (const name of ["EAGLE3", "cerby"]) {
+    const car = await stock(t, name, new Vector3(-20 - 5 * cars.length, 20, 0));
+    if (!car) return;
+    cars.push(car);
+  }
+  function collide(extra) {
+    const scene = new Group(),
+      sim = addSimulation(t, scene);
+    const props = [prop(-0.25, true, 4), prop(0, true, 0, 8)];
+    if (extra) {
+      for (let i = 0; i < 32; i++) props.push(prop(12 + i, false, 0, 9 + i));
+      for (const car of cars) {
+        scene.add(car.group);
+        sim.add(car);
+      }
+    }
+    for (const [i, body] of props.entries()) {
+      sealCollisionHulls(body.hulls);
+      scene.add(body.actor);
+      sim.addNonCar(body);
+      assert.ok(sim.admitNonCar(body, { wake: i < 2, resetVelocity: false }));
+    }
+    sim.retainHierarchyQuiet();
+    if (extra)
+      for (const car of cars) {
+        sim.hierarchyQuiet.get(car).doNothing = true;
+        car.properties.immovable = true;
+      }
+    sim.correctionDiagnostics = {};
+    sim.step();
+    const d = sim.correctionDiagnostics;
+    assert.equal(d.activeRoots, 2);
+    assert.ok(d.retryRounds >= 1);
+    assert.equal(d.inputScans, 1 + d.responseSolves);
+    assert.equal(
+      d.inputVisits,
+      (props.length + sim.cars.length) * d.inputScans,
+    );
+    assert.equal(d.quietBoundsReads ?? 0, 0);
+    assert.equal(d.structuralRefreshes ?? 0, 0);
+    for (const body of [...props.slice(2), ...sim.cars]) {
+      assert.equal(sim.hierarchyQuiet.get(body).doNothing, true);
+      assert.equal(body.state.velocity.lengthSq(), 0);
+    }
+    assert.ok(accepted(sim).length);
+    return {
+      velocities: props.slice(0, 2).map((p) => p.state.velocity.toArray()),
+      impulses: accepted(sim).map((row) => row.normalImpulse),
+      pairTests: d.pairTests,
+      retries: d.retryRounds,
+    };
+  }
+  assert.deepEqual(collide(false), collide(true));
+});
+
+test("an impact callback can change the center of mass of a car outside the contact ring", async (t) => {
+  const car = await stock(t, "EAGLE3", new Vector3(-20, 20, 0));
+  if (!car) return;
+  const scene = new Group(),
+    sim = addSimulation(t, scene, car);
+  const a = prop(-0.25, true, 4),
+    b = prop(0, true, 0, 8);
+  for (const body of [a, b]) {
+    scene.add(body.actor);
+    sim.addNonCar(body);
+    assert.ok(sim.admitNonCar(body, { wake: true, resetVelocity: false }));
+  }
+  const original = sim.processImpactDamage;
+  const target = car.properties.centerOfMass.clone();
+  target.x += 0.02;
+  let edited = false;
+  sim.processImpactDamage = function (impacts, ...args) {
+    const result = original.call(this, impacts, ...args);
+    if (!edited && impacts.some((impact) => isPair(impact, a, b))) {
+      car.damage.currentCenterOfMass.copy(target);
+      car.damage.structuralRevision++;
+      edited = true;
+    }
+    return result;
+  };
+  sim.step();
+  assert.ok(edited);
+  assert.equal(sim.correctionDiagnostics.structuralRefreshes, 1);
+  assert.deepEqual(car.properties.centerOfMass, target);
+  assert.deepEqual(car.motion.centerOfMassModel, target);
+});
+
+test("quiet bounds follow a replacement, mutable edits and a new PHIL owner", (t) => {
+  const sim = addSimulation(t, new Group()),
+    b = prop(2, false);
+  const sealed = sealCollisionHulls(b.hulls);
+  sim.addNonCar(b);
+  assert.ok(sim.admitNonCar(b));
+  const bounds = () => {
+    sim.retainHierarchyQuiet();
+    return sim.hierarchyQuiet.get(b).bounds;
+  };
+  const initial = bounds();
+  assert.equal(bounds(), initial);
+  b.hulls = [buildBoxHull(new Vector3(-2, -1, -1), new Vector3(1, 1, 1))];
+  assert.equal(bounds().min[0], -2);
+  b.hulls[0].vertices[0].x = -3;
+  assert.equal(bounds().min[0], -3);
+  b.hulls = sealed;
+  assert.deepEqual(bounds(), initial);
+  const current = bounds();
+  sim.hierarchyQuiet.remove(b);
+  assert.notEqual(bounds(), current);
+  b.state.velocity.x = 1;
+  sim.retainHierarchyQuiet();
+  assert.equal(b.properties.immovable, false);
 });

@@ -6,7 +6,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-12-06 23:46'
-updated_date: '2026-12-11 21:16'
+updated_date: '2026-12-11 22:42'
 labels:
   - PERF-35
   - priority-2
@@ -79,4 +79,6 @@ Scope and constraints:
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-11. Select for measured cache misses, repeat world queries or expensive ordered face traversal under ordinary motion. A runaway body saturating the 300-face prefix needs PERF-24 event analysis first. Preserve callback ordering, wrap and precision.
+
+PERF-41 sampled the reconstructed TIMBER grid frame 129 on 2026-12-11. The native find-faces path through actor and model picking was expensive. Check which provider actually serves this scene before assuming the flat BVH is the bottleneck. Isolate ordinary query costs from extreme pedestrian bone motion and angular trajectory checks tracked by PED-18. See docs/local-response-performance.md.
 <!-- SECTION:NOTES:END -->

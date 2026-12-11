@@ -617,3 +617,84 @@ test("ring extension passes pair exclusions but each positive retry prepares and
   );
   assert.equal(traces.filter((x) => x.phase === "response").length, 3);
 });
+
+test("a changed preparation epoch supersedes the empty shortcut with a reused roster", () => {
+  const a = body("a"),
+    b = body("b", 1),
+    c = body("c", 2);
+  const f = fixture([a, b]);
+  f.host.roster = () => f.bodies;
+  f.host.worldCollectionVersion = () => 0;
+  f.host.emptyPreparationIsPure = true;
+  f.host.preparationVersion = () => f.phase;
+  f.world = (item) => (item === a ? [] : [row(item)]);
+  f.preparation = (rows) => {
+    if (!f.phase) {
+      f.bodies.splice(1, 1, c);
+      f.phase++;
+    }
+    return rows;
+  };
+  f.run();
+  assert.deepEqual(f.solves.map(labels), [["c/world"]]);
+  assert.deepEqual(f.worlds, [a, a, c]);
+});
+
+for (const mutation of ["wake", "world", "registration"])
+  test("tracked contact preparation discards stale rows on " + mutation, () => {
+    const a = body("a"),
+      b = body("b", 1, true),
+      f = fixture([a, b]);
+    let epoch = 0;
+    f.host.worldCollectionVersion = () => 0;
+    f.host.preparationVersion = () => epoch;
+    f.world = (item) => [row(item, undefined, f.phase ? "fresh" : "stale")];
+    f.preparation = (rows) => {
+      if (!f.phase++) {
+        if (mutation === "world") f.version = {};
+        else {
+          epoch++;
+          if (mutation === "registration") f.bodies.push(body("extra", 2));
+          else {
+            b.properties.immovable = false;
+            f.change(b);
+          }
+        }
+      }
+      return rows;
+    };
+    f.run();
+    assert.deepEqual(
+      f.solves.map(labels),
+      mutation === "world" ? [["fresh"]] : [["fresh"], ["fresh"]],
+    );
+    assert.ok(f.host.diagnostics.stablePreparations > 0);
+    assert.ok(f.host.diagnostics.retryRounds >= 1);
+  });
+
+test("equal OLD root coordinates preserve roster order before and after a joint change", () => {
+  const child = body("child", -10),
+    other = body("other", 0),
+    root = body("root", 0);
+  const f = fixture([child, other, root]);
+  f.joints = [joint(root, child)];
+  const seeds = [];
+  f.host.trace = (event) => {
+    if (event.phase === "collection") seeds.push(event.seed.name);
+  };
+  f.response = (rows) => {
+    if (!f.phase++) {
+      f.joints = [];
+      f.change(child);
+    }
+    return result(rows);
+  };
+  f.run();
+  // The now-detached child is leftmost. The already joined contact ring
+  // retains its parent-first member order for this tick.
+  assert.deepEqual(seeds, ["other", "child"]);
+  assert.deepEqual(
+    f.worlds.map((b) => b.name),
+    ["other", "root", "child"],
+  );
+});

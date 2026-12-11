@@ -15,7 +15,10 @@ import {
   type EdgeFeatureIndex,
   type EdgeFeatureDiagnostics,
 } from "./edge-feature-index";
-import { NativeHierarchyQuiet } from "./hierarchy-quiet";
+import {
+  NativeHierarchyQuiet,
+  type NativeHierarchyQuietState,
+} from "./hierarchy-quiet";
 import { NativePhysicsObjectRecords } from "./native-object-records";
 import {
   evaluateNativePedRetainedJoint,
@@ -895,14 +898,20 @@ export class VehicleSimulation {
   }
   /** Physical joints survive ec sleep; the response solver may omit dormant
    * constraints, but preparation/wake must still see their ownership. */
-  private quietJoints(): RigidJoint[] {
-    return this.allBodies().flatMap((body) =>
+  private quietJoints(bodies = this.allBodies()): RigidJoint[] {
+    return bodies.flatMap((body) =>
       "joint" in body && body.joint ? [body.joint] : [],
     );
   }
-  private retainHierarchyQuiet(): void {
-    const bodies = this.allBodies(),
-      alive = new Set(bodies);
+  // The key changes when an owner leaves PHIL or is recreated after a split.
+  // Only deeply sealed source graphs can certify bounds by identity.
+  private readonly quietSources = new WeakMap<
+    NativeHierarchyQuietState,
+    CollisionHull[]
+  >();
+  private retainHierarchyQuiet(bodies = this.allBodies()): boolean {
+    const alive = new Set(bodies);
+    let needsPreparation = false;
     for (const body of this.hierarchyQuiet.stateMap.keys())
       if (!alive.has(body)) {
         this.hierarchyQuiet.remove(body);
@@ -926,14 +935,23 @@ export class VehicleSimulation {
         continue;
       if (!body.hulls.length) continue;
       const previous = this.hierarchyQuiet.get(body);
-      this.hierarchyQuiet.retain(
-        body,
-        hullsBounds(body.hulls),
-        "kind" in body &&
-          body.kind === "noncar" &&
-          this.initialNoncarSleep.has(body),
-      );
-      const state = this.hierarchyQuiet.stateMap.get(body)!;
+      let state = previous;
+      if (!state || this.quietSources.get(state) !== body.hulls) {
+        state = this.hierarchyQuiet.retain(
+          body,
+          hullsBounds(body.hulls),
+          "kind" in body &&
+            body.kind === "noncar" &&
+            this.initialNoncarSleep.has(body),
+        );
+        if (hasImmutableCollisionHulls(body.hulls))
+          this.quietSources.set(state, body.hulls);
+        else this.quietSources.delete(state);
+        if (this.correctionDiagnostics)
+          this.correctionDiagnostics.quietBoundsReads =
+            (this.correctionDiagnostics.quietBoundsReads ?? 0) + 1;
+      }
+      if (!state.prepared) needsPreparation = true;
       if (!previous) {
         if ("kind" in body && body.kind === "noncar")
           state.gravityIncrement.set(0, Math.fround(-0.4 / 6.9), 0);
@@ -954,6 +972,7 @@ export class VehicleSimulation {
       )
         this.wakeQuietPhysics(body);
     }
+    return needsPreparation;
   }
   private wakeQuietPhysics(
     body: RigidBody,
@@ -1239,6 +1258,7 @@ export class VehicleSimulation {
   private bodyTrajectoryGuard = new BodyTrajectoryGuard();
   private hierarchyMotion?: Omit<HierarchyMotionPhase, "commit">;
   private collisionTraversalRevision = 0;
+  private contactPreparationRevision = 0;
   /** Diagnostic A/B switch; production defaults to validated reuse. */
   correctionReuse = true;
   /** Opt-in diagnostic; absent during normal play. */
@@ -1251,6 +1271,8 @@ export class VehicleSimulation {
       contactCollections?: number;
       worldCollections?: number;
       worldHullTransforms?: number;
+      quietBoundsReads?: number;
+      structuralRefreshes?: number;
       deferredFrictionRows?: number;
       deferredFrictionOverflow?: number;
       deferredFrictionApplied?: number;
@@ -3614,8 +3636,10 @@ export class VehicleSimulation {
             body.properties.immovable &&
             (!other.properties.immovable ||
               (isNativePedBody(other) && other.phaseMarker === 2))
-          )
+          ) {
+            this.contactPreparationRevision++;
             this.wakeQuietPhysics(body);
+          }
       }
       for (const [body, other] of [
         [contact.a, contact.b],
@@ -3623,11 +3647,13 @@ export class VehicleSimulation {
       ] as const) {
         if (body && isNativePedBoneBody(body)) {
           if (body.headerState === 1) {
+            this.contactPreparationRevision++;
             body.doNothing = false;
             body.properties.immovable = false;
             this.phil.activate(body, { flag2: true });
             body.headerFlags = this.phil.getHeader(body)!.flags;
           } else if (body.doNothing && other && !other.properties.immovable) {
+            this.contactPreparationRevision++;
             body.doNothing = false;
             body.properties.immovable = false;
           }
@@ -3641,18 +3667,17 @@ export class VehicleSimulation {
           const passiveOther =
             isNativePedBody(other) && other.phaseMarker === 2;
           if (
-            quietState?.doNothing &&
-            (!other.properties.immovable || passiveOther)
-          )
+            (quietState?.doNothing &&
+              (!other.properties.immovable || passiveOther)) ||
+            (this.initialNoncarSleep.has(noncar) && !other.properties.immovable)
+          ) {
+            this.contactPreparationRevision++;
             this.wakeNonCarPhysics(noncar);
-          else if (
-            this.initialNoncarSleep.has(noncar) &&
-            !other.properties.immovable
-          )
-            this.wakeNonCarPhysics(noncar);
+          }
         }
         if (!body || !isNativePedBody(body)) continue;
         if (body.headerState === 1) {
+          this.contactPreparationRevision++;
           activateNativePedBody(body, body.characterVelocity);
           // CharacterMakeActive40b6d9 and level5409692 enable the intact
           // moved/halt callback bit; severed type5 uses flag2=false instead.
@@ -3686,6 +3711,7 @@ export class VehicleSimulation {
             );
           else body.diagnostics.add("ped-contact-provider-unavailable");
         } else if (body.doNothing) {
+          this.contactPreparationRevision++;
           body.doNothing = false;
           body.properties.immovable = false;
         }
@@ -5062,6 +5088,23 @@ export class VehicleSimulation {
     }
     return undefined;
   }
+  /** Damage callbacks may edit any active car. Check all three producer
+   * revisions at both barriers, including denied shape swaps still pending. */
+  private syncChangedStructures(): void {
+    for (const car of this.cars) {
+      if (!this.isCarPhysicsActive(car)) continue;
+      if (
+        car.splitRevision === car.damage.splitRevision &&
+        car.revision === car.damage.deformationRevision &&
+        car.structuralRevision === car.damage.structuralRevision
+      )
+        continue;
+      if (this.correctionDiagnostics)
+        this.correctionDiagnostics.structuralRefreshes =
+          (this.correctionDiagnostics.structuralRefreshes ?? 0) + 1;
+      this.syncStructuralState(car);
+    }
+  }
   private syncStructuralState(car: SimulatedCar) {
     if (car.splitRevision !== car.damage.splitRevision) {
       if (!car.damage.snapped) {
@@ -5960,8 +6003,7 @@ export class VehicleSimulation {
         if (source) this.onCarSparks?.(source);
       }
     }
-    for (const car of this.cars)
-      if (this.isCarPhysicsActive(car)) this.syncStructuralState(car);
+    this.syncChangedStructures();
   }
   private nativeCrashView(car: SimulatedCar): NativeCrashCar {
     this.crashCars.set(car.group.uuid, car);
@@ -6562,6 +6604,8 @@ export class VehicleSimulation {
         // both explicitly advance the traversal epoch. Custom providers retain
         // the full scan, so hidden mutations cannot use this fast protocol.
         worldCollectionVersion:
+          !this.worldContactDiagnostics &&
+          !this.onLocalResponseTrace &&
           this.world.collectFaces === WorldCollision.prototype.collectFaces &&
           this.world.queryLocalSurfaces ===
             WorldCollision.prototype.queryLocalSurfaces &&
@@ -6577,13 +6621,20 @@ export class VehicleSimulation {
           )
             ? () => this.collisionTraversalRevision
             : undefined,
-        emptyPreparationIsPure:
+        // Ordinary geometry only joins quiet contact rings and accumulates
+        // overlap evidence. Wake, PHIL activation and all pedestrian callbacks
+        // advance this revision. Unknown adapters retain full inspection.
+        preparationVersion: () =>
+          !this.bodyPairDiagnostics &&
+          !this.onLocalResponseTrace &&
           this.preparePedContacts ===
             VehicleSimulation.prototype.preparePedContacts &&
           defaultCollector(
             this.collectBodyContacts,
             VehicleSimulation.prototype.collectBodyContacts,
-          ),
+          )
+            ? this.contactPreparationRevision
+            : undefined,
         worldVersion: () => {
           const next = this.world.getStaticGuardRevision?.();
           if (
@@ -6596,11 +6647,11 @@ export class VehicleSimulation {
           }
           return worldToken;
         },
-        predict: (roster, changed, inputs) => {
+        predict: (roster, changed, inputs, joints) => {
           if (changed || !this.hierarchyMotion)
             this.hierarchyMotion = predictions.update(
               roster,
-              this.allJoints(),
+              joints,
               PHYSICS_STEP,
               inputs,
             );
@@ -6672,17 +6723,17 @@ export class VehicleSimulation {
           capture?.contacts(this, impacts, 1);
           // Geometry/COM/attachment changes are visible at the next local
           // collection barrier. Never keep rows against a pre-split shape.
-          for (const car of this.cars)
-            if (this.isCarPhysicsActive(car)) this.syncStructuralState(car);
-          this.retainHierarchyQuiet();
-          this.hierarchyQuiet.prepareNewHierarchy(
-            this.allBodies(),
-            this.quietJoints(),
-            (body) =>
-              this.quietGravity.get(body) ??
-              this.hierarchyQuiet.get(body)?.gravityIncrement ??
-              new Vector3(),
-          );
+          this.syncChangedStructures();
+          const current = this.allBodies();
+          if (this.retainHierarchyQuiet(current))
+            this.hierarchyQuiet.prepareNewHierarchy(
+              current,
+              this.quietJoints(current),
+              (body) =>
+                this.quietGravity.get(body) ??
+                this.hierarchyQuiet.get(body)?.gravityIncrement ??
+                new Vector3(),
+            );
           rejected ||= restartGroups.length > 0;
           restartGroups.length = 0;
           return { impacts, rejected, positiveJointImpulse, reportedFailure };

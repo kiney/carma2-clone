@@ -1,6 +1,79 @@
-# Local collision response orchestration (PERF-15)
+# Local collision response orchestration
 
-## Result and scope
+## Repeated response work (PERF-41, 2026-12-11)
+
+The scheduler selects the smallest OLD-X root using roster indices and joint
+parents. It preserves insertion order for ties and reuses the active joints
+for prediction. A production pair and preparation pass can now skip the
+second input scan when both the preparation and world revisions stay stable.
+Wake, activation and pedestrian callbacks invalidate that shortcut. Custom
+collectors and diagnostic callbacks retain conservative inspection. Every
+solve still refreshes inputs, including changes outside the responding ring.
+
+Both damage barriers check active cars for split, deformation and structural
+revision changes. Denied swaps remain pending. Quiet processing still checks
+membership and velocities. It reuses bounds only for the same retained owner
+and deeply sealed hull graph. Mutable hulls are read again, and new owners
+still receive their initial hierarchy preparation.
+
+### Fixed contact ring
+
+The integration test drives two rotation-locked props into contact. Adding
+32 sleeping sealed props and two resting cars (Eagle3 and Cerby) left impulses,
+velocities, two pair tests, one solve and one retry unchanged. Timers below
+cover only the named operations during response, excluding SAT and solving.
+Single cold Node samples indicate scale. Use the counts for regression tests.
+
+| Work per response           | Two props, before → after | With 34 sleepers, before → after |
+| --------------------------- | ------------------------: | -------------------------------: |
+| Roster input scans          |                     3 → 2 |                            3 → 2 |
+| Input visits                |                     6 → 4 |                         108 → 72 |
+| Structural sync calls       |                     0 → 0 |                            4 → 0 |
+| Quiet bounds recomputations |                     2 → 0 |                           36 → 0 |
+| Joint list builds           |                     5 → 2 |                            5 → 2 |
+| Input checks (ms)           |             0.462 → 0.303 |                    1.529 → 1.055 |
+| Quiet retention (ms)        |             0.059 → 0.008 |                    0.255 → 0.030 |
+
+Additional regressions cover a callback editing an unrelated car's center
+of mass, in-place roster replacement, wake and world invalidation, OLD-X ties
+after detachment, mutable hull edits and PHIL owner replacement.
+
+### Production replays
+
+The [TIMBER replay windows](replay-benchmark.md) used headful Chromium 156,
+ANGLE AMD Radeon gfx1150 OpenGL 4.6 at 3223 × 1727, all seven cars and 580
+pedestrians. All 44 grid and 82 late-drive frame signatures matched their
+baselines including warm-up. The grid reconstruction adds an explosion absent
+from the historical drive, where frame 129 took 39.9 ms. These are short
+serial runs. The first patched grid run preceded final callback and roster
+hardening. The second grid run and both patched late runs used the final build.
+
+| Window and build     | Median FPS | Callback p50 / p95 / max (ms) | Peak frame work (ms) |
+| -------------------- | ---------: | ----------------------------: | -------------------: |
+| Grid baseline A      |       26.4 |          37.9 / 155.0 / 514.8 |                512.3 |
+| Grid baseline B      |       19.4 |          51.6 / 254.8 / 524.0 |                521.9 |
+| Grid patched A       |       24.5 |          40.8 / 163.5 / 455.7 |                454.3 |
+| Grid patched B       |       18.9 |          52.8 / 177.7 / 531.4 |                529.1 |
+| Late patched A       |       22.0 |            45.4 / 80.5 / 91.7 |                 89.4 |
+| Late baseline repeat |       33.9 |            29.5 / 51.8 / 70.7 |                 68.1 |
+| Late patched B       |       42.4 |            23.6 / 44.4 / 52.3 |                 50.5 |
+
+Separate instrumented grid runs on the baseline and first patched build
+measured frame 129. Input scans fell from 51 to 28, input visits from 2,646
+to 1,459, structural sync calls from 364 to 21, quiet bounds reads from 546
+to 29 and new hierarchy preparations from 24 to 5. Both ran 27 retries and
+6,231 world hull transforms. CPU samples put about 77–82% of local response
+time in world contact collection and angular trajectory checks. The hot
+paths include native actor picking and repeated rigid-body pose integration.
+
+Pedestrian bones accounted for 70 of 340 world contact and trajectory calls
+during response and 74–81% of their combined instrumented wall time, excluding
+final commitment. Peak observed spin reached 140,298 rad/s. PED-18 tracks
+the first extreme velocity change. Its cause is still unknown. The reduction
+in bookkeeping is repeatable. A general FPS improvement is unproven and the
+half-second grid stall remains.
+
+## Original result and scope (PERF-15)
 
 `VehicleSimulation.step` now traverses stable physical-root OLD-X order and
 persistent geometry/joint response rings. It replaces eight global correction
@@ -45,8 +118,8 @@ ordering and native friction filter byte+1dd remain incomplete.
 
 Default world collection has explicit ACT-pull/StopGroovidelic mutation epochs;
 unchanged epochs avoid whole-roster input rescans. Custom collectors retain full
-inspection. Empty-input preparation can skip a scan; nonempty input filtered to
-empty cannot. Producer-branded deeply frozen, immovable NONCAR hulls have
+inspection. The legacy empty-input shortcut applies only to hosts without
+a preparation revision. Producer-branded deeply frozen, immovable NONCAR hulls have
 allocation-free exact scalar/identity input checks. Mutable hulls, analytic
 shapes and activation retain full certification. Dormant joints are excluded
 from the active roster and recertified on wake.
