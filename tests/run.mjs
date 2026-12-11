@@ -221,6 +221,7 @@ import "./crush.test.mjs";
 import "./crush-queue.test.mjs";
 import "./spam-queue.test.mjs";
 import "./contact.test.mjs";
+import "./contact-squeeze.test.mjs";
 import "./components.test.mjs";
 import "./geometry.test.mjs";
 import "./render-geometry.test.mjs";
