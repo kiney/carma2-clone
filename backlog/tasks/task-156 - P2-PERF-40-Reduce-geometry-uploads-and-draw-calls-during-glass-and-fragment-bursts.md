@@ -6,6 +6,7 @@ title: >-
 status: backlog
 assignee: []
 created_date: '2026-12-11 21:15'
+updated_date: '2026-12-11 21:36'
 labels:
   - PERF-40
   - priority-2
@@ -20,7 +21,7 @@ references:
 documentation:
   - docs/impact-frame-time-audit.md
 priority: high
-ordinal: 2001
+ordinal: 2003
 ---
 
 ## Description

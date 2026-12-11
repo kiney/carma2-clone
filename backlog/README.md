@@ -5,9 +5,8 @@ Backlog.md is the task source of truth. The former `TODO.md` entries have been m
 ## Impact frame-time priorities (2026-12-11)
 
 The [impact audit](../docs/impact-frame-time-audit.md) distinguishes a measured
-first-use rendering stall from repeated expensive physics ticks. The three
-selected P1 tickets are in `next`, in this board order. No implementation is in
-`wip` at triage.
+first-use rendering stall from repeated expensive physics ticks. All three
+selected P1 tickets are complete as separate Git checkpoints.
 
 | Ordinal | Ticket             | Outcome |
 | ------- | ------------------ | ------- |
@@ -15,12 +14,13 @@ selected P1 tickets are in `next`, in this board order. No implementation is in
 | 1002    | PERF-36 / TASK-151 | Limit catch-up between physics steps and report any lost simulation time. |
 | 1003    | PERF-39 / TASK-155 | Identify the initiating frame, amplification and recovery in real captures. |
 
-These are independent checkpoints. A new capture can change which fix comes
-first. Repeated cheap ticks should still run. A single slow tick needs investigation
-even after catch-up is bounded.
+The [catch-up budget](../docs/c2-timebase-re.md#browser-catch-up-budget-perf-36)
+still allows cheap ticks. In a [severe production crash](../docs/bug-captures.md#impact-validation-2026-12-11)
+one tick alone took 146.5 ms and reached 216.5 ms in a repeat. Confirm the
+response and guard costs against the next player capture.
 
-P2 candidates in order are PERF-40 (glass bursts), PERF-33 (pair guards),
-PERF-41 (response refresh), PERF-35 (world queries), PERF-32 (crowds),
+P2 candidates in order are PERF-41 (response refresh), PERF-33 (pair guards),
+PERF-40 (glass bursts), PERF-35 (world queries), PERF-32 (crowds),
 PERF-42 (shape crush) and PERF-34 (solver). Select by measured phase cost.
 PERF-37 now owns skipped high-refresh HUD and NONCAR work. PERF-26 stays
 deferred at medium priority following `7809edc`. PERF-24 remains conditional

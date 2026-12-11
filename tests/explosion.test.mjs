@@ -233,11 +233,13 @@ test("native 50-entry capacity never evicts active sprites and finished slots re
   assert.equal(randomCalls, 1 + 51 * 9);
   assert.equal(scene.children.filter((sprite) => sprite.visible).length, 50);
   assert.equal(runtime.spawn([group()], v(), bounds, 1001), 0);
+  assert.equal(runtime.createdCount, 50);
   assert.equal(scene.children.length, 50);
   const firstMaterial = scene.children[0].material;
   runtime.update(1250);
   assert.equal(scene.children.length, 0);
   assert.equal(runtime.spawn([group()], v(), bounds, 1250), 1);
+  assert.equal(runtime.createdCount, 51);
   assert.equal(scene.children[0].material, firstMaterial);
   let disposed = 0;
   scene.children[0].material.addEventListener("dispose", () => disposed++);

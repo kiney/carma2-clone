@@ -4,25 +4,33 @@ import { dirname, resolve, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import { decodeCapture } from "../src/bug-capture/format.ts";
+import { buildImpactReport } from "./impact-episodes.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024 * 1024;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..");
 
 function usage() {
-  return "Usage: node --import tsx tools/read-bug-capture.mjs <file.c2bug> [--json <output.json>]";
+  return "Usage: node --import tsx tools/read-bug-capture.mjs <file.c2bug> [--stalls] [--json <output.json>]";
 }
 
 function parseArgs(args) {
-  if (args.length < 1 || args.length > 3) throw new Error(usage());
+  if (args.length < 1 || args[0].startsWith("--")) throw new Error(usage());
   const input = args[0];
   let jsonPath;
-  if (args.length > 1) {
-    if (args[1] !== "--json" || args.length !== 3 || !args[2])
-      throw new Error(usage());
-    jsonPath = args[2];
+  let stalls = false;
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--stalls" && !stalls) stalls = true;
+    else if (
+      args[i] === "--json" &&
+      !jsonPath &&
+      args[i + 1] &&
+      !args[i + 1].startsWith("--")
+    )
+      jsonPath = args[++i];
+    else throw new Error(usage());
   }
-  return { input, jsonPath };
+  return { input, jsonPath, stalls };
 }
 
 async function safeOutputPath(path) {
@@ -121,7 +129,7 @@ async function writeFullJson(path, metadata, records) {
 }
 
 export async function runCaptureCli(args, stdout = process.stdout) {
-  const { input, jsonPath } = parseArgs(args);
+  const { input, jsonPath, stalls } = parseArgs(args);
   const inputPath = resolve(input);
   const info = await stat(inputPath);
   if (!info.isFile()) throw new Error("Input must be a regular file");
@@ -158,9 +166,10 @@ export async function runCaptureCli(args, stdout = process.stdout) {
     },
     fileBytes: info.size,
   };
-  stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+  const report = stalls ? buildImpactReport(metadata, records) : summary;
+  stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (outputPath) await writeFullJson(outputPath, metadata, records);
-  return summary;
+  return report;
 }
 
 if (

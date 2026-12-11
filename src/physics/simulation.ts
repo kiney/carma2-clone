@@ -101,6 +101,7 @@ import {
   type State as NativeNonCarQuietState,
 } from "./noncar-quiet";
 import { applyWorldPinball } from "./pinball";
+import type { FrameMetrics } from "../bug-capture/runtime";
 import { projectNativeOil } from "./oil-placement";
 import type { OilSpill } from "./oil";
 import { nativeCrashSmokeReturn } from "./crash-smoke";
@@ -423,6 +424,7 @@ export type SimulationBody =
 /** Scalar diagnostic sink. Implementations must isolate their own failures and
  * retain no live body/contact references. Provider identities stay unchanged. */
 export interface PhysicsCaptureObserver {
+  readonly metrics?: FrameMetrics;
   startStep(simulation: VehicleSimulation, bodies: readonly RigidBody[]): void;
   finishStep(
     simulation: VehicleSimulation,
@@ -4069,8 +4071,11 @@ export class VehicleSimulation {
     this.finishPedFrame(Math.round(framePeriodMs) >>> 0);
     this.onFinishCars?.(Math.round(framePeriodMs) >>> 0);
     this.finishNonCarReclaim(Math.round(framePeriodMs) >>> 0);
+    const metrics = this.bugCapture?.metrics;
+    const damageStart = metrics ? performance.now() : 0;
     this.flushOrdinaryCrush();
     this.finishCrashFrame();
+    if (metrics) metrics.damageMs += performance.now() - damageStart;
     for (const car of this.cars) {
       const original = this.lastCrashStepVelocity.get(car);
       if (
@@ -5181,6 +5186,7 @@ export class VehicleSimulation {
     if (this.phil.addActiveImmediate(child) !== 0)
       throw new Error("No native PHIL header available for split car root");
     this.debris.push(child);
+    if (this.bugCapture?.metrics) this.bugCapture.metrics.partsCreated++;
     this.syncStructuralState(body);
     return child;
   }
@@ -6092,6 +6098,8 @@ export class VehicleSimulation {
       (attacker, victim) => {
         const source = this.crashCars.get(String(attacker.identity))!;
         const target = this.crashCars.get(String(victim.identity))!;
+        if (this.bugCapture?.metrics)
+          this.bugCapture.metrics.crashAttributions++;
         this.onCrashAttribution?.(source, target);
         const delta = redistributeNativeCrashDamage(
           source.damage.componentLevels,
@@ -6534,7 +6542,10 @@ export class VehicleSimulation {
       const sourceVelocities = new Map(
         this.allBodies().map((body) => [body, body.state.velocity.clone()]),
       );
+      const metrics = capture?.metrics;
+      const responseStart = metrics ? performance.now() : 0;
       this.lastImpacts = runLocalResponses<SimulationBody>({
+        retryCounter: metrics,
         roster: () => this.allBodies(),
         joints: () => this.allJoints(),
         input: (body) => responseInputs.responseInput(body),
@@ -6670,6 +6681,8 @@ export class VehicleSimulation {
         diagnostics: this.correctionDiagnostics,
         trace: this.onLocalResponseTrace,
       });
+      const guardStart = metrics ? performance.now() : 0;
+      if (metrics) metrics.responseMs += guardStart - responseStart;
       const committing = this.allBodies();
       // The final normal solve may have changed velocities, ancestry or
       // immovability. Its trajectory must not reuse the pre-response phase.
@@ -6700,6 +6713,7 @@ export class VehicleSimulation {
         pairDiagnostics,
         this.edgeFeatureDiagnostics,
       );
+      if (metrics) metrics.guardMs += performance.now() - guardStart;
       if (pairDiagnostics) this.bodyPairDiagnostics!("commit", pairDiagnostics);
       // Commit exactly the jointly constrained paths verified above. Supported
       // native joints already align their anchors during prediction; a second
@@ -6963,6 +6977,7 @@ export class VehicleSimulation {
         throw new Error(
           "No native PHIL header available for detached car root",
         );
+      if (this.bugCapture?.metrics) this.bugCapture.metrics.partsCreated++;
     }
   }
   dispose() {

@@ -168,6 +168,37 @@ try {
   assert.equal(metadata.type, "carma-bug-capture");
   assert.equal(metadata.diagnosticOnly, true);
   assert.ok(metadata.schemas && metadata.schemas["1"]?.bodyColumns);
+  const frameColumns = metadata.schemas["2"].columns;
+  const frames = records
+    .filter((r) => r.kind === 2)
+    .map(({ payload }) => {
+      assert.equal(payload.byteLength, frameColumns.length * 8);
+      const view = new DataView(
+        payload.buffer,
+        payload.byteOffset,
+        payload.byteLength,
+      );
+      return Object.fromEntries(
+        frameColumns.map((key, i) => [key, view.getFloat64(i * 8, true)]),
+      );
+    });
+  assert.ok(
+    frames.some((f) => f.completedSteps > 0 && f.responseMs + f.guardMs > 0),
+  );
+  assert.ok(frames.some((f) => f.renderMs > 0 && f.callbackIntervalMs > 0));
+  for (const frame of frames)
+    for (const key of [
+      "populationMs",
+      "damageMs",
+      "smashMs",
+      "retryRounds",
+      "deferredSteps",
+      "crashAttributions",
+      "partsCreated",
+      "explosionSprites",
+      "fragmentsCreated",
+    ])
+      assert.ok(Number.isFinite(frame[key]) && frame[key] >= 0, key);
   assert.ok(Array.isArray(metadata.directory));
   for (const entry of metadata.directory) {
     assert.equal(typeof entry.name, "string");

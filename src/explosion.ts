@@ -132,6 +132,10 @@ interface ExplosionSprite {
  * The parser's 64-group limit bounds malformed input; the native sprite/frame
  * capacities are50/10. Visibility culling belongs to Three's renderer. */
 export class ExplosionRuntime {
+  private totalCreated = 0;
+  get createdCount() {
+    return this.totalCreated;
+  }
   private readonly pool: (ExplosionSprite | undefined)[] =
     Array(EXPLOSION_CAPACITY);
   private readonly geometry = new BufferGeometry();
@@ -321,6 +325,7 @@ export class ExplosionRuntime {
           localOffset,
         };
         spawned++;
+        this.totalCreated++;
       }
     }
     this.update(timeMs);

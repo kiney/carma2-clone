@@ -72,6 +72,7 @@ test("authored scalar is a squared-edge subdivision threshold and preserves UVs 
   );
   assert.ok(result.created > 1 && result.created <= 200);
   assert.equal(result.created, result.triangles);
+  assert.equal(runtime.createdCount, result.created);
   let area = 0;
   for (const mesh of scene.children) {
     const positions = mesh.geometry.getAttribute("position"),

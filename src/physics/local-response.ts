@@ -65,6 +65,7 @@ export interface LocalResponseHost<Body extends RigidBody> {
   prepare(rows: Contact[]): Contact[];
   solve(rows: Contact[], joints: RigidJoint[]): ResponseResult;
   diagnostics?: LocalResponseDiagnostics;
+  retryCounter?: { retryRounds: number };
   trace?(event: LocalResponseTrace<Body>): void;
 }
 
@@ -76,6 +77,8 @@ export function runLocalResponses<Body extends RigidBody>(
   host: LocalResponseHost<Body>,
 ): ContactImpact[] {
   const count = (key: keyof LocalResponseDiagnostics, n = 1) => {
+    if (key === "retryRounds" && host.retryCounter)
+      host.retryCounter.retryRounds += n;
     if (host.diagnostics)
       host.diagnostics[key] = (host.diagnostics[key] ?? 0) + n;
   };

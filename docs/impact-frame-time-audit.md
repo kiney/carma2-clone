@@ -9,12 +9,13 @@ ticks repeated five times per frame**. The historical attachment bug is fixed.
 The current runs did not reproduce a sustained 1–5 FPS episode or isolate an
 explosion as the trigger.
 
-Start with PERF-38 for the measured shader stalls and PERF-36 for the remaining
-catch-up multiplier. PERF-39 should make the next real incident attributable
-from the rolling capture. All three are independent. This audit changes the
-[queue](../backlog/README.md) only.
+All three [selected tickets](../backlog/README.md) are now complete.
+[PERF-38](#perf-38-validation) prepares effect programs at load time.
+[PERF-36](c2-timebase-re.md#browser-catch-up-budget-perf-36) limits catch-up
+between ticks. [PERF-39](bug-captures.md#impact-validation-2026-12-11) isolated
+a 146.5 ms physics tick after an explosion. Individual ticks remain unbounded.
 
-## Current production evidence
+## Pre-change production evidence
 
 Built revision `78ee672` with Vite into an isolated directory and served it
 through the production asset server. Three serial headless Chromium runs used

@@ -443,6 +443,66 @@ test("context producer failures stay inside recorder and stop after bounded repe
   );
 });
 
+test("frame metrics distinguish callback delays, reset events and break cadence at pauses and loads", async () => {
+  let wall = 10;
+  const capture = new PlaytestCapture({ now: () => wall });
+  const stats = {
+    gameTimeMs: 40,
+    framePeriodMs: 40,
+    fps: 25,
+    drawCalls: 1,
+    triangles: 1,
+    physicsSkippedMs: 0,
+  };
+  capture.session();
+  capture.beginFrame(0, true);
+  capture.metrics.crashAttributions++;
+  capture.metrics.fragmentsCreated += 8;
+  capture.metrics.renderMs = 12;
+  wall += 20;
+  capture.endFrame(stats, false, vector());
+  wall += 150;
+  capture.beginFrame(40, true);
+  capture.endFrame(stats, false, vector());
+  capture.setPlaying(45, false);
+  wall += 800;
+  capture.setPlaying(845, true);
+  capture.beginFrame(850, true);
+  capture.endFrame(stats, false, vector());
+  capture.session();
+  capture.beginFrame(860, true);
+  capture.endFrame(stats, false, vector());
+  const file = await decoded(capture);
+  const columns = file.metadata.schemas[2].columns;
+  const frames = file.records
+    .filter((r) => r.kind === 2)
+    .map((r) =>
+      Object.fromEntries(columns.map((name, i) => [name, numbers(r)[i]])),
+    );
+  assert.deepEqual(
+    frames.map((f) => f.frameSequence),
+    [1, 2, 3, 1],
+  );
+  assert.deepEqual(
+    frames.map((f) => f.callbackIntervalMs),
+    [NaN, 170, NaN, NaN],
+  );
+  assert.equal(frames[1].intervalMs, 40);
+  assert.equal(frames[0].frameCpuMs, 20);
+  assert.deepEqual(
+    frames.map((f) => f.crashAttributions),
+    [1, 0, 0, 0],
+  );
+  assert.deepEqual(
+    frames.map((f) => f.fragmentsCreated),
+    [8, 0, 0, 0],
+  );
+  assert.deepEqual(
+    frames.map((f) => f.renderMs),
+    [12, 0, 0, 0],
+  );
+});
+
 test("one procedural physics step produces the same mechanics with the observer installed", async () => {
   const originalRandomState = sharedNativeRandom.state;
   const plain = worldJointFixture(),
@@ -460,7 +520,15 @@ test("one procedural physics step produces the same mechanics with the observer 
     plain.simulation.step();
     const expectedRandomState = sharedNativeRandom.state;
     sharedNativeRandom.seed(originalRandomState);
+    capture.beginFrame(0, true);
+    recorded.simulation.correctionDiagnostics = {};
     recorded.simulation.step();
+    assert.equal(capture.metrics.completedSteps, 1);
+    assert.equal(
+      capture.metrics.retryRounds,
+      recorded.simulation.correctionDiagnostics.retryRounds ?? 0,
+    );
+    assert.ok(capture.metrics.responseMs > 0 && capture.metrics.guardMs > 0);
     assert.equal(sharedNativeRandom.state, expectedRandomState);
     for (const property of [
       "position",

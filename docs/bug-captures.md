@@ -69,6 +69,7 @@ original-derived JSON, and never write them into `carma2_orig/`.
 
 ```sh
 node --import tsx tools/read-bug-capture.mjs ~/Downloads/carma-bug-example.c2bug
+node --import tsx tools/read-bug-capture.mjs ~/Downloads/carma-bug-example.c2bug --stalls
 node --import tsx tools/read-bug-capture.mjs ~/Downloads/carma-bug-example.c2bug --json /tmp/bug.json
 ```
 
@@ -93,6 +94,89 @@ pedestrian, pedestrian bone and other.
 cover age/byte/count eviction, aliasing, format bounds, pause-without-RAF,
 nonfinite data, joint/contact phases, scalar ownership, fault isolation and
 exact procedural physics parity with recording installed.
+
+## Finding impact stalls
+
+Save after a hitch, ideally after a few more frames of driving. The `--stalls`
+report prints one JSON object. It groups consecutive frames at or above 100 ms
+of callback wall time or unexplained incoming delay. It retains the first
+episode and the worst remaining ones, up to 20 in chronological order.
+Inspect `preceding`, `first`, `peak`, `last` and `following`. Recovery is
+the first continuous frame below threshold. A pause, race change, missing
+frame or capture end can leave recovery unknown.
+
+- RAF timestamps and actual callback entry times are separate clocks. For
+  each incoming interval the report subtracts the preceding callback's wall
+  time before testing the residual. RAF timestamps alone give only an estimate
+  of delivery delay. Neither interval is added to the callback duration.
+- Match ticks by record order, generation and active timestamp. Count only
+  phase-1 accepted normal responses. Omitted rows can lower the observed count.
+  Compare `completedSteps` and `deferredSteps` with `skippedPhysicsDeltaMs`.
+  Only a later resync confirms lost time. Old files lack some columns.
+  Missing and inconsistent measurements appear as `null`.
+- `responseMs` includes the local response loop, retries and in-step damage.
+  `retryRounds` counts retry rounds. `guardMs` covers the subsequent prediction
+  and final world and pair checks. Both times are inside `stepCpuMs`.
+  `remainingStepMs` excludes them.
+- Outside steps, `populationMs` covers rivals and pedestrian update and finish,
+  `damageMs` covers final ordinary crush and crash processing, `smashMs`
+  covers the final smash flush including respawns, and `renderMs` covers CPU
+  submission of both scene passes including matrix preparation. There is no
+  GPU synchronization. `unknownFrameMs` subtracts steps and these four spans
+  once each. Other effects, audio, HUD and scheduling can contribute to it.
+- Counters measure crash attributions, admitted split or detached bodies,
+  explosion sprites and shared shard-pool creations. A single explosion may
+  emit many sprites. Pool creations include glass and pedestrian fragments.
+  Attribution can be absent even when damage or effects occur.
+
+The v1 frame prefix is unchanged. Fifteen appended Float64 values cost 120
+bytes per active frame, about 1.24 MiB over 180 seconds at 60 Hz within the
+same ring limit. One scratch object is reused across frames.
+
+## Impact validation (2026-12-11)
+
+Serial Playwright Chromium production runs used AMD Radeon Graphics, radeonsi
+gfx1150, ANGLE OpenGL 4.6 at 720 × 450. The Stock Nice Beaver setup placed
+wideboy five units ahead of Eagle3 and limited active cars to this pair.
+Controls used no input. Drives started at 2 or 45 model units/s with W.
+Each run included startup after race selection and population readiness.
+The same external timing probes were installed in all five runs. Times in ms.
+
+| Setup                  | Frames |  RAF p50 / p95 / max | Callback wall p50 / p95 / max | Recorder CPU total |
+| ---------------------- | -----: | -------------------: | ----------------------------: | -----------------: |
+| Control, off, 3.1 s    |    173 |  16.7 / 33.2 / 116.7 |           11.1 / 28.9 / 116.6 |                  0 |
+| Control, on, 3.1 s     |    165 |  16.7 / 33.4 / 133.3 |           12.6 / 30.2 / 138.4 |                8.6 |
+| Ordinary impact, 3.1 s |    157 |  16.7 / 33.4 / 116.6 |           12.5 / 34.2 / 117.2 |               10.7 |
+| Severe impact, 1.8 s   |     53 | 16.7 / 100.0 / 166.7 |          22.5 / 119.9 / 174.2 |                8.7 |
+| Severe repeat, 3.1 s   |     65 | 33.4 / 100.1 / 250.1 |          33.7 / 107.6 / 242.5 |               20.9 |
+
+Recorder CPU measures guarded observer calls. It excludes the external probes
+and some timer and counter overhead. Both controls completed 79 ticks with
+zero skips. Short evolving runs cannot isolate the cost of the new fields.
+The control's 138.4 ms startup frame spent 108.1 ms in population work.
+The first ordinary attributed hit took 46.1 ms and created 172 fragments.
+
+The severe run admitted 36 explosion sprites in frame 3 (45.9 ms) and a
+detached body in frame 38. Frames 51–53 took 133.0, 174.2 and 119.9 ms.
+At the peak, one tick took 146.5 ms including 105.3 ms of response with
+25 retry rounds and 39.0 ms of guards. Rendering took 11.0 ms. Two steps
+were deferred, then four more in the final frame, with 40 ms of confirmed
+skipped time. The recording ends there. This identifies expensive phases
+without establishing which contact, algorithm or effect triggered the work.
+
+The longer repeat admitted 33 explosion sprites and three parts. Frames
+43–45 took 129.2, 242.5 and 107.6 ms. Tick 38 again dominated the peak.
+Its 216.5 ms included 169.2 ms of response (32 retry rounds, 104 accepted
+contact rows, 25 bodies) and 43.3 ms of guards. Rendering took 8.7 ms.
+Frame 46 fell below threshold at 80.6 ms, 483.3 ms after the episode began.
+That is still slow. The run completed 69 ticks and skipped 400 ms in total.
+Both severe runs justify profiling the response loop before changing fragment
+rendering. They do not isolate the cost of roster refresh within that loop.
+
+The older local Junkyard capture contains 3,717 frames. Tick 1836 took
+796.7 ms in an 811.9 ms frame, then two five-step frames took 4,761.0 and
+4,422.4 ms. The report marks the end as truncated. This capture predates
+PHY-25. Legacy callback intervals and phase counters remain unknown.
 
 ## Validation (2026-10-29)
 

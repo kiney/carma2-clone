@@ -245,6 +245,9 @@ export class ShardRuntime {
   private nextGroupId = 1;
   private disposed = false;
   private totalCreated = 0;
+  get createdCount() {
+    return this.totalCreated;
+  }
 
   constructor(
     private readonly scene: Object3D,

@@ -148,6 +148,24 @@ const CONTACT_HEADER = [
   "rowCount",
   "omittedRows",
 ];
+// One fixed-size scratch object per recorder. Keep the v1 prefix intact.
+const emptyMetrics = {
+  populationMs: 0,
+  responseMs: 0,
+  retryRounds: 0,
+  guardMs: 0,
+  damageMs: 0,
+  smashMs: 0,
+  renderMs: 0,
+  deferredSteps: 0,
+  crashAttributions: 0,
+  partsCreated: 0,
+  explosionSprites: 0,
+  fragmentsCreated: 0,
+  completedSteps: 0,
+};
+export type FrameMetrics = typeof emptyMetrics;
+const metricKeys = Object.keys(emptyMetrics) as (keyof FrameMetrics)[];
 const FRAME_COLUMNS = [
   "generation",
   "gameTimeMs",
@@ -163,6 +181,9 @@ const FRAME_COLUMNS = [
   "cameraY",
   "cameraZ",
   "nativeRandomState",
+  "frameSequence",
+  "callbackIntervalMs",
+  ...metricKeys,
 ];
 const JOINT_COLUMNS = [
   "child",
@@ -247,6 +268,11 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
   private lastPlaying = false;
   private frameStart = 0;
   private frameInterval = 0;
+  private frameSequence = 0;
+  private lastCallback?: number;
+  private callbackInterval = NaN;
+  private readonly frameMetrics = { ...emptyMetrics };
+  metrics?: FrameMetrics;
   private lastContext = -Infinity;
   private lastKeyframe = -Infinity;
   private stepStart = 0;
@@ -481,6 +507,7 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
   /** Publish pause/resume immediately: a hidden tab may not receive another
    * RAF before a long workstation lock, so a stale playing flag is unsafe. */
   setPlaying(now: number, playing: boolean): void {
+    if (!playing) this.lastCallback = undefined;
     if (this.lastFrame !== undefined && this.lastPlaying)
       this.timeMs += Math.max(0, now - this.lastFrame);
     this.lastFrame = now;
@@ -488,10 +515,19 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
     if (this.enabled) this.ring.advance(this.timeMs);
   }
   beginFrame(now: number, playing: boolean): void {
+    const start = this.now();
+    this.metrics = undefined;
     this.frameInterval =
       this.lastFrame === undefined ? 0 : Math.max(0, now - this.lastFrame);
     this.setPlaying(now, playing);
-    this.frameStart = this.now();
+    this.frameStart = start;
+    if (playing && this.enabled) {
+      this.frameSequence++;
+      this.callbackInterval =
+        this.lastCallback === undefined ? NaN : start - this.lastCallback;
+      this.lastCallback = start;
+      this.metrics = Object.assign(this.frameMetrics, emptyMetrics);
+    } else this.lastCallback = undefined;
   }
   endFrame(
     frame: {
@@ -505,7 +541,9 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
     paused: boolean,
     camera: Vector,
   ): void {
-    if (!this.lastPlaying) return;
+    const metrics = this.metrics;
+    this.metrics = undefined;
+    if (!this.lastPlaying || !metrics) return;
     this.safe(() => {
       const out = this.frameScratch;
       out[0] = this.generation;
@@ -522,6 +560,10 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
       out[11] = camera.y;
       out[12] = camera.z;
       out[13] = sharedNativeRandom.state;
+      out[14] = this.frameSequence;
+      out[15] = this.callbackInterval;
+      for (let i = 0; i < metricKeys.length; i++)
+        out[16 + i] = metrics[metricKeys[i]];
       this.ring.push(this.timeMs, 2, this.frameScratchBytes);
       if (this.timeMs - this.lastContext >= 5000) {
         for (const [id, entry] of this.directory)
@@ -539,6 +581,9 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
     this.safe(() => {
       this.generation++;
       this.tick = 0;
+      this.frameSequence = 0;
+      this.lastCallback = undefined;
+      this.metrics = undefined;
       this.lastKeyframe = this.lastContext = -Infinity;
       this.json(5, {
         event: "race-load",
@@ -572,6 +617,7 @@ export class PlaytestCapture implements PhysicsCaptureObserver {
     bodies: readonly RigidBody[],
     complete: boolean,
   ): void {
+    if (complete && this.metrics) this.metrics.completedSteps++;
     this.safe(() =>
       this.state(sim, bodies, complete ? 1 : 2, this.now() - this.stepStart),
     );

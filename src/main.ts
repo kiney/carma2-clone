@@ -4003,6 +4003,9 @@ function animate(now: number) {
   // whose owners are then removed without another GPU release. Keep the last
   // complete frame beneath the DOM loading/error UI until a scene is ready.
   if (loading || !stats.ready) return;
+  const metrics = bugCapture.metrics;
+  const previousExplosions = explosions?.createdCount ?? 0;
+  const previousFragments = shards?.createdCount ?? 0;
   let renderAlpha = 1;
   const gameFrame = gameClock.sample(
     performance.now(),
@@ -4065,6 +4068,7 @@ function animate(now: number) {
           // Installed branch bypasses the ordinary brake-key assignment.
           player.input.handbrake = false;
         }
+        const populationStart = metrics ? performance.now() : 0;
         updateRivals(dt, modifiers?.opponentSpeedFactor ?? 1);
         pedestrians?.update(
           dt,
@@ -4119,6 +4123,8 @@ function animate(now: number) {
                 : undefined,
           },
         );
+        if (metrics)
+          metrics.populationMs += performance.now() - populationStart;
         simulation.beginWorldGrooveFrame({ isVisible: worldGrooveVisible });
         grooveFrameStarted = true;
         const physicsWindow = simulation.updateFrame(
@@ -4127,7 +4133,12 @@ function animate(now: number) {
           catchUpBudget,
         );
         stats.physicsSkippedMs += physicsWindow.skippedMs;
+        const finishStart = metrics ? performance.now() : 0;
         pedestrians?.finishPhysics();
+        if (metrics) {
+          metrics.populationMs += performance.now() - finishStart;
+          metrics.deferredSteps = physicsWindow.deferredSteps ?? 0;
+        }
         // Installed4567db–4567f3 copies sound velocity after physics. Retain
         // this frame's snapshot for subsequent mechanics-phase tyre calls.
         for (const body of simulation.cars)
@@ -4402,9 +4413,11 @@ function animate(now: number) {
       // before fragments and the final authored smash queue are processed.
       smoke?.updateColumns(stats.gameTimeMs >>> 0, gameFrame.periodMs >>> 0);
       shrapnel?.update(stats.gameTimeMs >>> 0, gameFrame.periodMs >>> 0);
+      const smashStart = metrics ? performance.now() : 0;
       simulation.flushSmashEffects(() =>
         powerups?.updateRespawns(stats.gameTimeMs),
       );
+      if (metrics) metrics.smashMs += performance.now() - smashStart;
       explosions?.update(simulation.elapsed * 1000);
       shards?.update(stats.gameTimeMs);
       simulation.wamRepairs.update(stats.gameTimeMs >>> 0);
@@ -4574,9 +4587,11 @@ function animate(now: number) {
     };
     if (player && carAnimation) presentWheels(player, carAnimation);
     for (const rival of rivals) presentWheels(rival.body, rival.animation);
+    const renderStart = metrics ? performance.now() : 0;
     renderScenePasses(renderer, scene, [skyCamera, camera], () =>
       debug.prepareRenderMatrices(),
     );
+    if (metrics) metrics.renderMs += performance.now() - renderStart;
   } finally {
     renderer.autoClear = true;
     distantOpponentPresentation.restore();
@@ -4588,6 +4603,11 @@ function animate(now: number) {
   stats.fps = fps;
   stats.drawCalls = renderer.info.render.calls;
   stats.triangles = renderer.info.render.triangles;
+  if (metrics) {
+    metrics.explosionSprites =
+      (explosions?.createdCount ?? 0) - previousExplosions;
+    metrics.fragmentsCreated = (shards?.createdCount ?? 0) - previousFragments;
+  }
   bugCapture.endFrame(stats, paused, camera.position);
 }
 diagnosticsPanel = createDiagnosticsPanel(
