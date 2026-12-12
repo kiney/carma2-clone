@@ -2,6 +2,19 @@
 
 Backlog.md is the task source of truth. The former `TODO.md` entries have been migrated with their complete descriptions, evidence, source references, original issue IDs and numeric priorities. Use the installed `backlog` CLI from the repository root; it stores tasks in `backlog/tasks/` without committing automatically or checking remote branches.
 
+## Sustained slowdown priorities (2026-12-12)
+
+The [TIMBER playtest](../docs/timber-sustained-slowdown.md) reproduced sustained
+9–12 FPS after repeated destruction. Two P1 tickets lead the next column.
+
+1. PERF-46 / TASK-166 (1006) — protect unrelated bodies from losing friction
+   and staying awake when earlier contacts fill the shared queue.
+2. PERF-47 / TASK-167 (1007) — resolve the stationary wreck alternating
+   between terrain support and a downward edge hit for 30 attempts per step.
+
+The queue still overflowed after the wreck settled in a debugger experiment.
+PERF-45 separately tracks low-impulse convergence.
+
 ## Impact frame-time priorities (2026-12-11)
 
 The [impact audit](../docs/impact-frame-time-audit.md) distinguishes a measured

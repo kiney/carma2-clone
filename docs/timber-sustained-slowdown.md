@@ -1,0 +1,83 @@
+# Sustained slowdown on TIMBER! (2026-12-12)
+
+Two Stock Eagle Green captures on production `ad49f40` show an accumulating
+physics workload. The debugger was attached in Chromium on AMD Radeon
+gfx1150 via ANGLE OpenGL. The live scene measured 3792 × 2032 at the CPU
+probe, with seven cars and 580 pedestrians. Both captures had zero recorder
+errors and zero omitted contacts or bodies. The byte limit shortened history.
+
+| Unpaused play | First capture | Second capture |
+| --- | ---: | ---: |
+| Retained seconds | 55.36 | 56.27 |
+| Complete physics steps | 1,347 | 1,000 |
+| Median HUD FPS | 28 | 12 |
+| FPS range in final five seconds | 10–12 | 9–11 |
+| Callback interval p50 / p95 / max (ms) | 35.1 / 84.2 / 199.8 | 80.25 / 114.7 / 217.1 |
+| Median CPU / local response / render (ms per frame) | 32.8 / 16.1 / 5.1 | 77.0 / 44.1 / 8.9 |
+| Median retries per frame | 41 | 107 |
+| Median bodies in last 100 steps | 58 | 82 |
+
+During the second window the cumulative skipped physics clock increased by
+15.96 seconds. The final five seconds had a median 101.5 ms of frame work,
+including 58.1 ms in local response. A subsequent short CPU profile attributed
+2,057 of 3,155 samples to local response. Repeated shape validation during
+pair collection and input refresh was expensive. Changes in body count and
+traffic prevent inferring a fixed FPS gain from these measurements.
+
+## PERF-46 · Shared friction capacity
+
+The fixed 50-entry pool in `src/physics/contact.ts` spans all response groups
+and retries of a physics step. Normal impulses still apply after saturation.
+Only queued contacts surviving the final ownership check can produce friction
+and publish the corresponding collision flags and solver-local velocities.
+An earlier body can consume the pool before spatially unrelated objects get
+a turn. These objects can keep sliding and add contacts on the next step.
+
+Reconstruct demand in callback order from complete steps, using accepted
+phase-0 packets, positive normal impulses and source types other than 9 and
+11. Count both participants when checking which bodies reached the first
+50 slots. These are queue admissions before the final flush.
+
+- Median demand rose from 88 to 137 rows. All 1,000 steps of the second
+  capture overflowed, with 63 to 200 excess rows per step. The coupe and its
+  doors generated a median 66 rows and took a median 40 slots.
+- In each of those steps 12–17 scenery bodies had eligible contacts.
+  **Zero** reached the first 50. The median demand in the final 100 steps
+  was 198.5 rows. The earlier capture had no such scenery contacts.
+- After the independent wreck experiment below, the paused terminal scene
+  still had a median 82 excess rows over 15 direct physics steps. Ten
+  index-14 props stayed awake throughout. Temporarily retaining overflow in
+  order for 50 steps reduced that group to 9, 7, 4 and 0 moving props over
+  the first four steps. All ten stayed at rest after restoring the cap for
+  nine more steps. Total movable scenery fell from 17 at baseline (median)
+  to four. These sequential steps isolate the mechanism. They omit the
+  normal frame loop and cannot establish a production frame rate.
+
+## PERF-47 · Alternating terrain responses
+
+The coupe (4) and its hinged doors (612 and 613) retained identical positions
+and orientations in both windows. In every step from 15187 through 16186,
+the first coupe row alternated between an upward vertex support on face 109
+and a downward edge contact on face 94 of the same actor. The support and
+edge normals had dot product about −0.994. Each of the 15 cycles took two
+attempts. This exhausted the local budget every step. The conflict spans
+successive predictions, beyond the single-collection PED-14 filter.
+
+In the live debugger, excluding only that downward edge response on this
+car while keeping final trajectory guards reduced the number of world
+collections for the three bodies from 90 per step to six, six and then
+zero. The car rose by about 0.000276 model units and slept. This is a
+diagnostic intervention. A general correction must distinguish real edge
+hits and overhead constraints. The captures start after the wreck became
+stuck, so the initiating crash is unknown.
+
+## Local evidence
+
+Ignored files under `artifacts/bug-captures/` include
+`2026-12-12-005432-12fps.c2bug`, `2026-12-12-0059-slideshow.c2bug` and
+`timber-0059/` with the CPU profile, measurements and local analysis scripts.
+From that subdirectory, run
+`python3 exact.py ../2026-12-12-005432-12fps ../2026-12-12-0059-slideshow`
+to check admissions and frame statistics. The live experiments advanced
+the original scene after export. They did not restore a game from capture
+or change production code.
