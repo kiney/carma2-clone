@@ -95,7 +95,8 @@ anchor/hinge residuals alone cannot. Reintegration replaces NEXT from OLD and
 never advances the simulation clock during a retry.
 
 Accepted normal impacts append copied OLD-local lever/normal records to one
-50-entry deferred friction pool across retries. Normal motion/gyro and guarded
+ordered pool across retries. [PERF-46](timber-sustained-slowdown.md) changed
+the original 50-entry global limit to per-state admission. Normal motion/gyro and guarded
 poses commit first, then friction reads the accepted candidate orientation;
 quiet processing follows friction. Friction does not reintegrate poses. Removed
 registered bodies are filtered at flush. Default standalone contact helpers

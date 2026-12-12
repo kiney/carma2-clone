@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Quaternion, Vector3 } from "three";
 import {
   DeferredContactFriction,
+  deferredCollisionFlags,
   resolveContacts,
   resolveContactGroups,
 } from "../src/physics/contact.ts";
@@ -126,7 +127,7 @@ test("local normal retries append repeated contacts and retain copied impulse re
   for (const impact of impacts) near(impact.tangentImpulse.x, -0.35 * 1.011);
 });
 
-test("native fifty-record pool persists across response groups and counts overflow", () => {
+test("one state retains its fifty-record bound across repeated response groups", () => {
   const a = body(1, v(100, -1)),
     queue = new DeferredContactFriction(),
     bases = oldBases(a);
@@ -289,7 +290,7 @@ test("collision flags exclude overflow, removed pairs and rejected rows", () => 
   const retained = body(1, v(0, -2)),
     removedA = body(1, v(0, -2)),
     removedB = body(1),
-    overflow = body(1, v(0, -2)),
+    overflow = { ...retained },
     disabled = body(1, v(0, -2)),
     rejected = body(1, v(0, -2)),
     queue = new DeferredContactFriction(),
@@ -316,10 +317,11 @@ test("collision flags exclude overflow, removed pairs and rejected rows", () => 
     queue,
   );
   resolveContacts([contact(rejected)], 0.04, [], () => false, queue);
-  for (let index = 0; index < 49; index++) {
+  for (let index = 0; index < 50; index++) {
     retained.state.velocity.y = -2;
     resolveContacts([contact(retained)], 0.04, [], undefined, queue);
   }
+  overflow.state.velocity.y = -2;
   const [overflowImpact] = resolveContacts(
     [contact(overflow)],
     0.04,
@@ -328,7 +330,7 @@ test("collision flags exclude overflow, removed pairs and rejected rows", () => 
     queue,
   );
   assert.ok(overflowImpact.solverAccepted && overflowImpact.normalImpulse > 0);
-  assert.equal(queue.queued, 50);
+  assert.equal(queue.queued, 51);
   assert.equal(queue.overflow, 1);
   retained.state.velocity.set(0, 0, 0);
   queue.flush(bases, (value) => value !== removedB);
@@ -374,4 +376,61 @@ test("detached limbs use the friction spin rule before a retry without changing 
   const disabled = collide(true, true);
   near(disabled.limb.state.angularVelocity.x, 100);
   assert.equal(disabled.queue.queued, 0);
+});
+
+test("a saturated body cannot consume a separate slider's floor friction in either order", () => {
+  for (const late of [false, true])
+    for (const faceFriction of [0, 1]) {
+      const jam = body(),
+        slider = body(1, v(1, -1)),
+        queue = new DeferredContactFriction();
+      const slide = () =>
+        resolveContacts(
+          [{ ...contact(slider), faceFriction }],
+          0.04,
+          [],
+          undefined,
+          queue,
+        )[0];
+      let row;
+      if (!late) row = slide();
+      for (let i = 0; i < 66; i++) {
+        jam.state.velocity.y = -1;
+        resolveContacts([contact(jam)], 0.04, [], undefined, queue);
+      }
+      if (late) row = slide();
+      assert.equal(queue.queued, 51);
+      assert.equal(queue.overflow, 16);
+      queue.flush(oldBases(jam, slider));
+      near(row.normalImpulse, 1.011);
+      near(slider.state.velocity.x, 1 - 0.35 * 1.011 * faceFriction);
+      assert.equal(queue.collisionFlagsMap.get(slider.state), 1);
+    }
+});
+
+test("late pair retains both participants and quiet flags after one side saturates", () => {
+  const a = body(),
+    b = body(),
+    q = new DeferredContactFriction(),
+    hits = [];
+  for (let i = 0; i < 55; i++) {
+    a.state.velocity.y = -1;
+    hits.push(...resolveContacts([contact(a)], 0.04, [], undefined, q));
+  }
+  a.state.velocity.set(2, -1, 0);
+  const [pair] = resolveContacts(
+    [{ ...contact(a), b, sourceType: 5 }],
+    0.04,
+    [],
+    undefined,
+    q,
+  );
+  hits.push(pair);
+  assert.ok(pair.normalImpulse > 0);
+  q.flush(oldBases(a, b));
+  assert.equal(q.queued, 51);
+  assert.equal(q.overflow, 5);
+  assert.equal(q.collisionFlagsMap.get(a.state), 3);
+  assert.equal(q.collisionFlagsMap.get(b.state), 2);
+  assert.deepEqual(deferredCollisionFlags(hits), q.collisionFlagsMap);
 });

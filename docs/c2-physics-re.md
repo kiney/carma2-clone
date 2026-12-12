@@ -410,7 +410,7 @@ failure status; it does not invent a three-successful-impact cap. Conditional
 traversal restart `0x4ba670` is a prepared-list update, not another full physics
 preparation or an unconditional reset of all processed tags.
 
-Accepted positive normal rows except types9/11 append to a shared50-record
+In the original, positive normal rows except types 9/11 append to a shared 50-record
 friction pool (`0x4bbcb2–0x4bbcf7`); retries append, never deduplicate/overwrite.
 The pool resets at entry `0x4ba486`, not list restart `0x4ba578`, and flushes
 at `0x4ba688–0x4ba6a3`, before quiet/postprocessing `0x4ba6ab`. Records retain
@@ -419,6 +419,10 @@ candidate orientation (`0x4c09a0–0x4c09c0`) and candidate-local gyro. The shar
 local linear-velocity cache initializes with OLD basis. Friction updates V/omega
 for the next tick without another pose integration. Additional native filter
 byte+1dd remains unmapped; the browser filters removed registered bodies.
+
+[PERF-46](timber-sustained-slowdown.md) gives each rigid state a 50-row
+allowance within the ordered browser queue so one saturated group cannot
+prevent independent bodies from receiving friction.
 
 Implemented in `src/physics/local-response.ts`, `DeferredContactFriction` and
 `VehicleSimulation.step`. Eager support-ring closure, exact zero-response early

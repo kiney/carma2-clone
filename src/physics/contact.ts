@@ -271,13 +271,62 @@ interface DeferredFrictionEntry extends DeferredFrictionGeometry {
 interface DeferredFrictionContext extends DeferredFrictionGeometry {
   oldOrientations: ReadonlyMap<RigidBody, Quaternion>;
 }
-/** Installed4bbcb2..4bbcf7 appends up to50 accepted normal records;4ba688
- * flushes them after local responses. Saved levers precede damage callbacks,
- * while friction reads the latest accepted candidate basis and properties.
- * Native additional +1dd suppression flags have no mapped browser provider.
- * Fractional accepted poses remain the browser trajectory-guard extension. */
+/** HW 4bbcb2 has 50 slots shared by the whole step. Browser retries can
+ * saturate that before an unrelated body ever gets its first contact.
+ * Count the first 50 uses of each state, preserving global enqueue order.
+ * A pair still benefits a fresh participant even if the other has saturated.
+ * Every retained row consumes at least one slot, bounding storage by 50
+ * times the number of participating states. Type 14 provides world support. */
+class FrictionBudget {
+  private uses = new Map<RigidState, number>();
+  private take(state: RigidState): boolean {
+    const n = this.uses.get(state) ?? 0;
+    if (n >= 50) return false;
+    this.uses.set(state, n + 1);
+    return true;
+  }
+  admit({ a, b, sourceType }: Contact): boolean {
+    const first = this.take(a.state);
+    if (!b || sourceType === 14 || b.state === a.state) return first;
+    const second = this.take(b.state);
+    return first || second;
+  }
+}
+
+function eligibleForFriction(impact: ContactImpact): boolean {
+  return (
+    !!impact.solverAccepted &&
+    impact.normalImpulse > 0 &&
+    impact.sourceType !== 9 &&
+    impact.sourceType !== 11
+  );
+}
+
+function publishContactFlags(
+  flags: Map<RigidState, number>,
+  { a, b, sourceType }: Contact,
+) {
+  const pair = b && sourceType !== 14;
+  flags.set(a.state, (flags.get(a.state) ?? 0) | (pair ? 2 : 1));
+  if (pair) flags.set(b.state, (flags.get(b.state) ?? 0) | 2);
+}
+
+/** Standalone quiet passes lack a live flush. Replay the browser queue gates
+ * on their accepted rows. Normal steps use the actual post-removal flags. */
+export function deferredCollisionFlags(impacts: readonly ContactImpact[]) {
+  const budget = new FrictionBudget(),
+    flags = new Map<RigidState, number>();
+  for (const impact of impacts)
+    if (eligibleForFriction(impact) && budget.admit(impact))
+      publishContactFlags(flags, impact);
+  return flags;
+}
+
+/** HW 4ba688 flushes after local responses. Saved levers precede damage
+ * callbacks, while friction reads the latest candidate basis and properties. */
 export class DeferredContactFriction {
   private entries: DeferredFrictionEntry[] = [];
+  private budget = new FrictionBudget();
   private flushed = false;
   overflow = 0;
   /** Records which apply a nonzero tangential impulse. */
@@ -294,14 +343,8 @@ export class DeferredContactFriction {
   enqueue(impact: ContactImpact, geometry: DeferredFrictionGeometry): void {
     if (this.flushed)
       throw new Error("Deferred friction requires a fresh response-phase pool");
-    if (
-      !impact.solverAccepted ||
-      !(impact.normalImpulse > 0) ||
-      impact.sourceType === 9 ||
-      impact.sourceType === 11
-    )
-      return;
-    if (this.entries.length >= 50) {
+    if (!eligibleForFriction(impact)) return;
+    if (!this.budget.admit(impact)) {
       this.overflow++;
       return;
     }
@@ -328,17 +371,7 @@ export class DeferredContactFriction {
       const { contact } = entry;
       if (!allowedBody(contact.a) || (contact.b && !allowedBody(contact.b)))
         continue;
-      const worldLike = !contact.b || contact.sourceType === 14;
-      this.collisionFlagsMap.set(
-        contact.a.state,
-        (this.collisionFlagsMap.get(contact.a.state) ?? 0) |
-          (worldLike ? 1 : 2),
-      );
-      if (contact.b && !worldLike)
-        this.collisionFlagsMap.set(
-          contact.b.state,
-          (this.collisionFlagsMap.get(contact.b.state) ?? 0) | 2,
-        );
+      publishContactFlags(this.collisionFlagsMap, contact);
       const bodies = contact.b ? [contact.a, contact.b] : [contact.a];
       const before = bodies.map((body) => ({
         velocity: body.state.velocity.clone(),

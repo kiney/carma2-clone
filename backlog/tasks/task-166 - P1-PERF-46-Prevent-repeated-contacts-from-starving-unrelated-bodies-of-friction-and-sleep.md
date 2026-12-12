@@ -3,9 +3,10 @@ id: TASK-166
 title: >-
   [P1] PERF-46: Prevent repeated contacts from starving unrelated bodies of
   friction and sleep
-status: next
+status: done
 assignee: []
 created_date: '2026-12-12 00:06'
+updated_date: '2026-12-12 00:32'
 labels:
   - PERF-46
   - priority-1
@@ -29,7 +30,13 @@ TIMBER production playtest on ad49f40. All 1,000 complete steps in the second ca
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Reproduce competing contact groups and a late sliding prop with a controlled floor, including both traversal orders. Verify the effect on accepted impulses, collision flags, sleep, wake and continued sliding on genuine low-friction surfaces.
-- [ ] #2 Provide bounded deferred friction for independent bodies under heavy retries. Preserve ordinary unsaturated ordering, basis and lever semantics, rejection and removal rules. Document the browser deviation from the original pool and reconcile the quiet flag calculation.
-- [ ] #3 Compare sustained active-body, friction, retry and frame-time distributions in a production browser after repeated destruction. Verify damage, repair and renewed impacts, with a regression for the debugger control.
+- [x] #1 Reproduce competing contact groups and a late sliding prop with a controlled floor, including both traversal orders. Verify the effect on accepted impulses, collision flags, sleep, wake and continued sliding on genuine low-friction surfaces.
+- [x] #2 Provide bounded deferred friction for independent bodies under heavy retries. Preserve ordinary unsaturated ordering, basis and lever semantics, rejection and removal rules. Document the browser deviation from the original pool and reconcile the quiet flag calculation.
+- [x] #3 Compare sustained active-body, friction, retry and frame-time distributions in a production browser after repeated destruction. Verify damage, repair and renewed impacts, with a regression for the debugger control.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Kept deferred ordering and bounded each rigid state to 50 admissions per tick, with a pair eligible while either participant has capacity. Quiet flags and solver-local velocities come from the retained entries. The controlled TIMBER reconstruction went from ten constantly active scenery bodies to zero by step 13. Median dropped rows fell from 73 to zero and median retries from 54 to 37. PERF-47 still reproduces the separate wreck loop. The 32-body regression also verifies wake. Production build and severe crash, deformation and repair passed. The six local server checks denied loopback by the sandbox passed on rerun outside it. One missing original fixture was skipped.
+<!-- SECTION:FINAL_SUMMARY:END -->

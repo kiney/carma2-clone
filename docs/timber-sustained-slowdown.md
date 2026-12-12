@@ -81,3 +81,41 @@ From that subdirectory, run
 to check admissions and frame statistics. The live experiments advanced
 the original scene after export. They did not restore a game from capture
 or change production code.
+
+## PERF-46 correction and controlled reconstruction
+
+Production keeps a single ordered deferred queue. Each participating rigid
+state can admit its first 50 records per step. A pair counts against both
+states and stays eligible while either has room. World support (including
+type 14) counts only against A. Aliases share a budget. Storage is bounded
+by 50 times the participating state count. This deliberately changes the
+original global cap while preserving unsaturated order, impulse copies,
+lever and orientation timing, and removal checks. Quiet processing reads
+the actual flush flags. Standalone passes use the same admission policy.
+The separate native flag oracle retains its original 50-row behavior.
+
+A portable 32-box floor regression produced 64 positive impulses. Previously
+the last seven boxes received no friction in step one. All now get friction,
+settle within six steps and respond to a subsequent hit. Isolated controls
+cover reversed traversal, zero surface friction, aliases and a late pair.
+
+The production Chromium reconstruction used Stock TIMBER, ANGLE Radeon
+gfx1150 OpenGL 4.6 at 1400 × 900. The player slot hosted the coupe with
+captured hulls and hinged doors. Both doors retained the recorded world
+recovery bits. Ten index-14 props started from their later recorded poses
+and velocities. Rival updates and further crush on the wreck were disabled
+to isolate the recorded load. The normal game loop, pedestrian population,
+rendering and capture ran. This combines two moments in a short controlled
+test and includes startup work. It does not replay the whole drive.
+
+| Build | Active props at end | Median dropped friction rows / step | Median retries / step | Callback p50 / p95 / max (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline, 41 steps | 10 | 73 | 54 | 105.6 / 155.8 / 323.2 |
+| PERF-46, 42 steps | 0 | 0 | 37 | 94.3 / 163.1 / 230.4 |
+
+All ten props received contact flags on step one and slept by step 13.
+The wreck still exhausted its attempts. Timing varied and p95 increased in
+this first comparison. A separate W-driven severe Eagle3 / wideboy crash
+on Nice Beaver produced three detached parts, 40 explosion sprite events
+and deformation on both cars. Full repair cleared both component arrays.
+The browser probes recorded no WebGL, console or request errors.

@@ -198,3 +198,38 @@ test("accepted pair geometry wakes ec before any lambda; world and two asleep le
   assert.equal(left.motor.sleeping, false);
   assert.equal(sim.nativeNonCarQuietState(right).doNothing, true);
 });
+
+test("independent sliding props settle together even beyond fifty simultaneous floor impulses", () => {
+  const sim = simulation();
+  const line = Array.from({ length: 32 }, (_, i) => {
+    const body = prop([-6 + 0.17 * i, 0.051, -1]);
+    body.state.velocity.x = 0.035;
+    return body;
+  });
+  // Register backwards. The local scheduler still visits the lowest X first.
+  for (const body of [...line].reverse()) sim.addNonCar(body);
+  sim.correctionDiagnostics = {};
+  sim.step();
+  const hits = sim.lastImpacts.filter(
+    (r) => r.solverAccepted && r.normalImpulse > 0,
+  );
+  assert.ok(hits.length > 50);
+  for (const b of line) {
+    assert.ok(hits.some((r) => r.a === b));
+    assert.equal(b.collisionFlags, 1);
+    assert.ok(b.state.velocity.x < 0.035);
+  }
+  assert.equal(sim.correctionDiagnostics.deferredFrictionOverflow, 0);
+  assert.equal(sim.correctionDiagnostics.deferredFrictionRows, hits.length);
+  for (let i = 0; i < 5; i++) sim.step();
+  assert.ok(line.every((b) => sim.nativeNonCarQuietState(b).doNothing));
+  const resting = line.at(-1);
+  const incoming = prop(resting.state.position.toArray());
+  incoming.state.position.x += 0.15;
+  incoming.state.position.y += 0.035;
+  incoming.state.velocity.x = -2;
+  sim.addNonCar(incoming);
+  sim.step();
+  assert.ok(!sim.nativeNonCarQuietState(resting).doNothing);
+  assert.ok(resting.state.velocity.x < 0);
+});

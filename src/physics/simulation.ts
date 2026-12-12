@@ -64,10 +64,7 @@ import {
   activePedContact,
   type PedContactOther,
 } from "./ped-contact";
-import {
-  evaluateNativeQuietLeaf,
-  collectNativeCollisionFlags,
-} from "./quiet-state";
+import { evaluateNativeQuietLeaf } from "./quiet-state";
 import { settleNativePedBody } from "./ped-settling";
 import { NativePhilRegistry, type NativePhilHeader } from "./phil-registry";
 import { classifyNativePedOther } from "./ped-other";
@@ -211,6 +208,7 @@ import {
 import {
   resolveContactGroups,
   DeferredContactFriction,
+  deferredCollisionFlags,
   type RigidBody,
   type RigidState,
   type Contact,
@@ -888,14 +886,6 @@ export class VehicleSimulation {
     });
     return this.nativeObjectRecords.address(body);
   }
-  private quietFlag(
-    body: RigidBody,
-    fallback: Map<RigidBody, number> | null,
-  ): number {
-    return this.quietCollisionFlags
-      ? (this.quietCollisionFlags.get(body.state) ?? 0)
-      : (fallback?.get(body) ?? 0);
-  }
   /** Physical joints survive ec sleep; the response solver may omit dormant
    * constraints, but preparation/wake must still see their ownership. */
   private quietJoints(bodies = this.allBodies()): RigidJoint[] {
@@ -1005,21 +995,11 @@ export class VehicleSimulation {
     for (const member of ring) this.pedContactRings.set(member, ring);
   }
   private finishHierarchyQuiet(): void {
-    const flags = this.quietCollisionFlags
-      ? null
-      : collectNativeCollisionFlags(
-          this.lastImpacts
-            .filter((row) => row.solverAccepted)
-            .map((row) => ({
-              a: row.a,
-              b: row.b ?? null,
-              sourceType: row.sourceType ?? (row.b ? 5 : 1),
-              lambda: row.normalImpulse,
-            })),
-        ).flags;
+    const flags =
+      this.quietCollisionFlags ?? deferredCollisionFlags(this.lastImpacts);
     for (const [body] of this.hierarchyQuiet.stateMap) {
       this.hierarchyQuiet.finish(body, {
-        collisionFlags: this.quietFlag(body, flags),
+        collisionFlags: flags.get(body.state) ?? 0,
         singleton: (this.pedContactRings.get(body)?.size ?? 1) === 1,
         hasJointInfo: "kind" in body && body.kind === "noncar" && !!body.joint,
         solverLocalVelocity: this.quietSolverLocalV?.get(body.state),
@@ -1101,20 +1081,10 @@ export class VehicleSimulation {
     return this.noncarQuiet.get(body) ?? null;
   }
   private finishNonCarQuietLeaves(): void {
-    const flags = this.quietCollisionFlags
-      ? null
-      : collectNativeCollisionFlags(
-          this.lastImpacts
-            .filter((row) => row.solverAccepted)
-            .map((row) => ({
-              a: row.a,
-              b: row.b ?? null,
-              sourceType: row.sourceType ?? (row.b ? 5 : 1),
-              lambda: row.normalImpulse,
-            })),
-        ).flags;
+    const flags =
+      this.quietCollisionFlags ?? deferredCollisionFlags(this.lastImpacts);
     for (const [body, state] of this.noncarQuiet) {
-      body.collisionFlags = this.quietFlag(body, flags);
+      body.collisionFlags = flags.get(body.state) ?? 0;
       const solverV = this.quietSolverLocalV?.get(body.state);
       if (solverV) state.localVelocity.copy(solverV);
       else
@@ -3770,19 +3740,10 @@ export class VehicleSimulation {
     }
   }
   private finishPedQuiet(): void {
-    const accepted = this.lastImpacts.filter((row) => row.solverAccepted);
-    const flags = this.quietCollisionFlags
-      ? null
-      : collectNativeCollisionFlags(
-          accepted.map((row) => ({
-            a: row.a,
-            b: row.b ?? null,
-            sourceType: row.sourceType ?? (row.b ? 5 : 1),
-            lambda: row.normalImpulse,
-          })),
-        ).flags;
+    const flags =
+      this.quietCollisionFlags ?? deferredCollisionFlags(this.lastImpacts);
     for (const body of this.pedBodies) {
-      body.collisionFlags = this.quietFlag(body, flags);
+      body.collisionFlags = flags.get(body.state) ?? 0;
       // Installed4ba7eb clears the marker and resolves ec from registration
       // before the leaf evaluator; activation has already removed bit0x20.
       if (body.phaseMarker !== 0) {
@@ -3838,21 +3799,11 @@ export class VehicleSimulation {
     }
   }
   private finishPedBoneQuiet(): void {
-    const flags = this.quietCollisionFlags
-      ? null
-      : collectNativeCollisionFlags(
-          this.lastImpacts
-            .filter((row) => row.solverAccepted)
-            .map((row) => ({
-              a: row.a,
-              b: row.b ?? null,
-              sourceType: row.sourceType ?? (row.b ? 5 : 1),
-              lambda: row.normalImpulse,
-            })),
-        ).flags;
+    const flags =
+      this.quietCollisionFlags ?? deferredCollisionFlags(this.lastImpacts);
     for (const body of this.pedBoneBodies) {
       const state = this.pedBoneQuiet.get(body)!;
-      state.collisionFlags = this.quietFlag(body, flags);
+      state.collisionFlags = flags.get(body.state) ?? 0;
       if (state.inertiaScale === 50) {
         body.properties.inertia.divideScalar(50);
         body.properties.inertia.set(
