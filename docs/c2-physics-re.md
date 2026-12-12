@@ -423,6 +423,10 @@ byte+1dd remains unmapped; the browser filters removed registered bodies.
 [PERF-46](timber-sustained-slowdown.md) gives each rigid state a 50-row
 allowance within the ordered browser queue so one saturated group cannot
 prevent independent bodies from receiving friction.
+[PERF-47](timber-sustained-slowdown.md#perf-47-correction-and-controls)
+keeps a slow reverse crossing of the same terrain crest from cancelling
+the preceding support impulse. This browser rule affects only consecutive
+world responses and leaves the final swept guard intact.
 
 Implemented in `src/physics/local-response.ts`, `DeferredContactFriction` and
 `VehicleSimulation.step`. Eager support-ring closure, exact zero-response early

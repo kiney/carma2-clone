@@ -1,6 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Group, Vector3 } from "three";
+import {
+  BufferGeometry,
+  DoubleSide,
+  Float32BufferAttribute,
+  Group,
+  Mesh,
+  MeshBasicMaterial,
+  Vector3,
+} from "three";
+import { WorldCollision } from "../src/world.ts";
+import { buildBoxHull } from "../src/physics/box-hull.ts";
 import { VehicleSimulation } from "../src/physics/simulation.ts";
 import { createNonCarBody } from "../src/physics/noncar-body.ts";
 
@@ -232,4 +242,65 @@ test("independent sliding props settle together even beyond fifty simultaneous f
   sim.step();
   assert.ok(!sim.nativeNonCarQuietState(resting).doNothing);
   assert.ok(resting.state.velocity.x < 0);
+});
+
+test("a tilted box across a finite crest settles after support without bouncing back into the floor", (t) => {
+  const root = new Group(),
+    geometry = new BufferGeometry(),
+    material = new MeshBasicMaterial({ side: DoubleSide });
+  // The bottom of the box lies slightly below the crest yet its leading
+  // vertices are above the flat face. Gravity contacts the flat first.
+  geometry.setAttribute(
+    "position",
+    new Float32BufferAttribute(
+      [0, 0, -1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0, -1, -1, -0.4, -1],
+      3,
+    ),
+  );
+  geometry.userData.sourceFaceFlags = new Uint8Array([0, 0]);
+  root.add(new Mesh(geometry, material));
+  const sim = new VehicleSimulation(new WorldCollision(root), root);
+  t.after(() => {
+    sim.dispose();
+    geometry.dispose();
+    material.dispose();
+  });
+  const box = prop([0, -0.0002, 0]);
+  box.hulls = [
+    buildBoxHull(new Vector3(-0.04, 0, -0.02), new Vector3(0.02, 0.1, 0.02)),
+  ];
+  box.mechanics.infiniteInertia = box.properties.rotationLocked = true;
+  box.state.orientation.setFromAxisAngle(new Vector3(0, 0, 1), 0.1);
+  box.worldRecovery = false;
+  sim.addNonCar(box);
+  const advance = sim.advanceWorldContacts;
+  let guarded = false,
+    reverse = false;
+  sim.advanceWorldContacts = function (body, final) {
+    const result = advance.call(this, body, final);
+    if (final && result.fraction < 1) guarded = true;
+    if (
+      !final &&
+      result.contacts.some((r) => r.sourceType === 0 && r.normal.y < -0.95)
+    )
+      reverse = true;
+    return result;
+  };
+  sim.correctionDiagnostics = {};
+  sim.step();
+  assert.ok(reverse, "reverse sweep must actually cross the shared edge");
+  assert.ok(guarded, "final trajectory guard must still see that crossing");
+  assert.ok(
+    sim.lastImpacts.some(
+      (r) => r.sourceType === 1 && r.normal.y > 0.95 && r.normalImpulse > 0,
+    ),
+  );
+  assert.ok(
+    !sim.lastImpacts.some((r) => r.normal.y < -0.95 && r.normalImpulse > 0),
+  );
+  assert.equal(sim.correctionDiagnostics.retryRounds, 1);
+  assert.ok(box.state.position.y <= 0 && box.state.position.y > -0.0002);
+  sim.step();
+  assert.ok(box.properties.immovable);
+  assert.equal(box.state.velocity.length(), 0);
 });

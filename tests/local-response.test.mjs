@@ -698,3 +698,134 @@ test("equal OLD root coordinates preserve roster order before and after a joint 
     ["other", "root", "child"],
   );
 });
+
+function ridgeRetry(change = () => {}) {
+  const item = body("tilted"),
+    f = fixture([item]),
+    actor = {};
+  const root = new Vector3(-1, 0, 0),
+    tip = new Vector3(1, 0, 0);
+  const support = {
+    ...row(item, undefined, "floor"),
+    worldFeature: { hullIndex: 0 },
+    sourceSurface: {
+      actor,
+      a: root,
+      b: tip,
+      c: new Vector3(0, 0, 1),
+      normal: new Vector3(0, 1, 0),
+    },
+  };
+  const edge = {
+    ...row(item, undefined, "edge"),
+    sourceType: 0,
+    normal: new Vector3(0, -1, 0),
+    point: new Vector3(0, -0.0002, 0),
+    worldFeature: { hullIndex: 0 },
+    sourceSurface: {
+      actor,
+      a: tip,
+      b: root,
+      c: new Vector3(0, -0.4, -1),
+      normal: new Vector3(0, 1, -0.4).normalize(),
+    },
+  };
+  let solved = false;
+  f.world = () => [solved ? edge : support];
+  f.response = (rows) => {
+    if (solved) return result(rows);
+    solved = true;
+    const r = result(rows, 0.05);
+    item.state.velocity.y = 0.01;
+    f.change(item);
+    change({ f, item, edge, support: r.impacts[0], result: r });
+    return r;
+  };
+  return f.run().map((r) => r.label);
+}
+
+test("only the immediate slow reverse crossing of the accepted crest support is redundant", () => {
+  assert.deepEqual(ridgeRetry(), ["floor"]);
+});
+for (const [name, mutate] of [
+  [
+    "real overhead face",
+    ({ edge }) => {
+      edge.sourceSurface = {
+        ...edge.sourceSurface,
+        a: new Vector3(-1, 0.001, 0),
+        b: new Vector3(1, 0.001, 0),
+      };
+    },
+  ],
+  [
+    "sharp ledge",
+    ({ edge }) => {
+      edge.sourceSurface.normal.set(0, 0, 1);
+      edge.sourceSurface.c.set(0, -1, 0);
+    },
+  ],
+  [
+    "narrow slot",
+    ({ edge }) => {
+      edge.sourceSurface.c.z = 1;
+      edge.sourceSurface.normal.z *= -1;
+    },
+  ],
+  [
+    "nonshared edge of the same triangle",
+    ({ edge }) => edge.point.set(0, -0.004, -0.01),
+  ],
+  [
+    "another actor",
+    ({ edge }) => {
+      edge.sourceSurface.actor = {};
+    },
+  ],
+  [
+    "moving surface",
+    ({ edge }) => {
+      edge.sourceSurface.owner = {};
+    },
+  ],
+  [
+    "unrelated hull",
+    ({ edge }) => {
+      edge.worldFeature.hullIndex = 1;
+    },
+  ],
+  [
+    "actual upward impact",
+    ({ item }) => {
+      item.state.velocity.y = 2;
+    },
+  ],
+  [
+    "reverse traversal toward the original face",
+    ({ item }) => {
+      item.state.velocity.y = -0.01;
+    },
+  ],
+  [
+    "callback rejection",
+    ({ result }) => {
+      result.rejected = true;
+    },
+  ],
+  [
+    "unloaded support",
+    ({ support }) => {
+      support.normalImpulse = 0;
+    },
+  ],
+  [
+    "world change",
+    ({ f }) => {
+      f.version = {};
+    },
+  ],
+]) {
+  test("crest retry keeps " + name, () => {
+    assert.deepEqual(ridgeRetry(mutate), ["floor", "edge"]);
+  });
+}

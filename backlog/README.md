@@ -5,14 +5,14 @@ Backlog.md is the task source of truth. The former `TODO.md` entries have been m
 ## Sustained slowdown priorities (2026-12-12)
 
 The [TIMBER playtest](../docs/timber-sustained-slowdown.md) reproduced sustained
-9–12 FPS after repeated destruction. Two P1 tickets lead the next column.
+9–12 FPS after repeated destruction. Both P1 fixes are complete.
 
-1. PERF-46 / TASK-166 (1006) — protect unrelated bodies from losing friction
-   and staying awake when earlier contacts fill the shared queue.
-2. PERF-47 / TASK-167 (1007) — resolve the stationary wreck alternating
-   between terrain support and a downward edge hit for 30 attempts per step.
+1. PERF-46 / TASK-166 (1006) — independent bodies retain friction under
+   heavy load. All ten loose props settled in the controlled reconstruction.
+2. PERF-47 / TASK-167 (1007) — the wreck stopped alternating between
+   support and a reverse edge hit. It slept by step two and woke on impact.
 
-The queue still overflowed after the wreck settled in a debugger experiment.
+Median retries fell from 54 to eight per step in the combined browser test.
 PERF-45 separately tracks low-impulse convergence.
 
 ## Impact frame-time priorities (2026-12-11)

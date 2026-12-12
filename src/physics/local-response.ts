@@ -1,4 +1,5 @@
 import type { RigidBody, ContactImpact, Contact } from "./contact";
+import { reversesCrestSupport } from "./world-contact-admission";
 import { buildJointConstraints, type RigidJoint } from "./joint";
 
 export interface LocalResponseDiagnostics {
@@ -222,6 +223,7 @@ export function runLocalResponses<Body extends RigidBody>(
     }
     if (!seed) break;
     let failures = 0;
+    let previous: readonly ContactImpact[] | undefined;
     for (;;) {
       const used = attempts.get(seed) ?? 0;
       if (used >= 30 || failures >= 3) {
@@ -318,6 +320,7 @@ export function runLocalResponses<Body extends RigidBody>(
           }
         }
         if (!collectionStable) {
+          previous = undefined;
           const consumed = attempts.get(seed) ?? 0;
           if (consumed >= 30) {
             count("retryExhaustions");
@@ -332,10 +335,14 @@ export function runLocalResponses<Body extends RigidBody>(
       const ring = membership.get(seed);
       if (!ring || !collectionStable) break;
       // A removed registered body must not become an external world anchor.
+      // Only a consecutive world-only retry can inherit a support.
+      const support =
+        previous && !rows.some((row) => row.b) ? previous : undefined;
       rows = rows.filter(
         (row) =>
           indices.has(row.a) &&
-          (!row.b || !admitted.has(row.b) || indices.has(row.b)),
+          (!row.b || !admitted.has(row.b) || indices.has(row.b)) &&
+          (!support || !reversesCrestSupport(row, support)),
       );
       const ringJoints = joints.filter((joint) =>
         ring.has(joint.child as Body),
@@ -353,6 +360,14 @@ export function runLocalResponses<Body extends RigidBody>(
       impacts.push(...result.impacts);
       if (result.reportedFailure) failures++;
       const change = refresh();
+      previous =
+        !result.rejected &&
+        !result.reportedFailure &&
+        !change.worldChanged &&
+        !change.rosterChanged &&
+        !result.impacts.some((row) => row.b)
+          ? result.impacts
+          : undefined;
       const current = membership.get(seed);
       const localChanged = [...change.changed].some((body) =>
         current?.has(body),

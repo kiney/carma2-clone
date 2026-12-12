@@ -112,10 +112,43 @@ test and includes startup work. It does not replay the whole drive.
 | --- | ---: | ---: | ---: | ---: |
 | Baseline, 41 steps | 10 | 73 | 54 | 105.6 / 155.8 / 323.2 |
 | PERF-46, 42 steps | 0 | 0 | 37 | 94.3 / 163.1 / 230.4 |
+| PERF-46 and PERF-47, 41 steps | 0 | 0 | 8 | 35.2 / 85.0 / 236.8 |
 
-All ten props received contact flags on step one and slept by step 13.
-The wreck still exhausted its attempts. Timing varied and p95 increased in
-this first comparison. A separate W-driven severe Eagle3 / wideboy crash
+With PERF-46 alone, all ten props received contact flags on step one and
+slept by step 13. The wreck still exhausted its attempts. Timing varied
+and p95 increased in this first comparison. A separate W-driven severe
+Eagle3 / wideboy crash
 on Nice Beaver produced three detached parts, 40 explosion sprite events
 and deformation on both cars. Full repair cleared both component arrays.
 The browser probes recorded no WebGL, console or request errors.
+
+## PERF-47 correction and controls
+
+The browser now carries accepted support into the immediately following
+world-only retry for the same seed. A positive vertex impulse can suppress
+a nearly opposite edge impulse on the same body and hull when the contact
+point is moving away from the support and into the edge. The speed at the
+point must be at most 0.012. The point must lie within one quiet step
+(0.00048 model units) of the finite shared edge. The neighboring triangle
+must slope away on the same static actor, with a bend of at most 30°.
+These are experimental browser limits. The existing 5° simultaneous seam
+test and the final swept motion guard are unchanged. Rejection, failed
+solves, roster or world changes and recollection discard prior support.
+
+The local three-body test loads the captured state at tick 15200 and the
+original TIMBER geometry. Attempts fell from 30 on every tick to
+**2, 2, 0, 0, 0, 0, 0, 0**. Both doors stayed hinged and the damaged hulls
+were unchanged. This test skips when the local inputs are missing. A
+portable tilted box still hits the edge during its sweep and the final
+guard limits the motion. Other controls retain overhead contacts, sharp
+ledges, slots, moving surfaces, fast impacts and reversed travel.
+
+In the combined browser run the wreck slept on step two. No step exhausted
+its retries. Median local response time per frame fell from 62.6 to 8.3 ms
+against baseline. The maximum interval remained high during startup. After
+measurement, dropping a prop onto the coupe woke it with a positive impulse
+and both hinges intact. The separate Nice Beaver crash still deformed both
+cars, detached three parts and generated 39 explosion sprite events. Full
+repair cleared component damage. Both probes were free of WebGL, console
+and request errors. Run `python3 tab.py original friction both` in the
+ignored `timber-0059/comparison/` directory to inspect the distributions.
