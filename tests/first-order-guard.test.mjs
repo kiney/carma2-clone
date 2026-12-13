@@ -356,3 +356,38 @@ test("simultaneous native angle jumps retain actual relative-translation collisi
   assert.equal(limits.get(a), limits.get(b));
   assert.ok(depth(a, b, phase, limits.get(a)) <= guardSlop(a, b) + 1e-8);
 });
+
+test("first-order snapshots tolerate repeated opposite edges and observe in-place shape repair", () => {
+  const a = body(v(-1), v(0.1, 0.1, 0.1)),
+    b = body(v(), v(0.1, 0.1, 0.1), true),
+    guard = new BodyTrajectoryGuard();
+  a.state.velocity.x = 2 / STEP;
+  a.state.angularVelocity.z = 0.004 / STEP;
+  const original = run([a, b], [], guard);
+  for (const item of [a, b]) {
+    const edges = item.hulls[0].edges;
+    edges.push(...edges.map(([start, end]) => [end, start]));
+  }
+  const repeated = run([a, b], [], guard);
+  assert.equal(repeated.limits.get(a), original.limits.get(a));
+  for (const key of [
+    "firstOrderIntervals",
+    "firstOrderCertificates",
+    "firstOrderTranslationQueries",
+    "firstOrderFallbacks",
+  ])
+    assert.equal(repeated.diagnostics[key], original.diagnostics[key], key);
+  // Preserve the actual source object and feature arrays across damage/repair.
+  for (const point of a.hulls[0].vertices) point.x *= 4;
+  for (const face of a.hulls[0].faces) if (face.normal.x) face.constant *= 4;
+  const changed = run([a, b], [], guard);
+  assert.ok(changed.limits.get(a) < original.limits.get(a) - 0.1);
+  assert.ok(
+    depth(a, b, changed.phase, changed.limits.get(a)) <= guardSlop(a, b) + 1e-8,
+  );
+  for (const point of a.hulls[0].vertices) point.x /= 4;
+  for (const face of a.hulls[0].faces) if (face.normal.x) face.constant /= 4;
+  const repaired = run([a, b], [], guard);
+  assert.equal(repaired.limits.get(a), original.limits.get(a));
+  assert.equal(repaired.diagnostics.firstOrderFallbacks, 0);
+});

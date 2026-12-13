@@ -6705,7 +6705,8 @@ export class VehicleSimulation {
         ]),
       );
       // Final hierarchy commitment owns fresh path/coupling certificates.
-      // No correction result survives into that phase.
+      // Only exact, revalidated endpoint geometry may be borrowed.
+      const correction = this.correctionWorkingSet;
       this.correctionWorkingSet = undefined;
       const commitMotion = createHierarchyMotionPhase(
         committing,
@@ -6723,6 +6724,7 @@ export class VehicleSimulation {
         nativePairAllowed,
         pairDiagnostics,
         this.edgeFeatureDiagnostics,
+        correction,
       );
       if (metrics) metrics.guardMs += performance.now() - guardStart;
       if (pairDiagnostics) this.bodyPairDiagnostics!("commit", pairDiagnostics);

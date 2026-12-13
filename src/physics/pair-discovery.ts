@@ -31,9 +31,9 @@ function exceptionalBounds(box: Box3): boolean {
   );
 }
 
-/** Tick-scoped candidate adjacency over a persistent broadphase index.
+/** Retained candidate adjacency over a persistent broadphase index.
  *
- * Create a new instance for each simulation tick. The producer supplies one
+ * Reuse the instance across simulation ticks. The producer supplies one
  * immutable geometry-version token per roster slot, replacing it whenever any
  * OLD/NEXT bound or collision shape changes, including nonincident sources.
  * Version-stable input geometry must remain immutable; identity of Box3 objects
@@ -48,6 +48,7 @@ export class RetainedPairDiscovery {
   private snapshots: SourceSnapshot[] | undefined;
   private adjacency: Set<number>[] = [];
   private candidateCount = 0;
+  private indexRevision = -1;
 
   constructor(private readonly index: BodyBroadphase) {}
 
@@ -112,6 +113,7 @@ export class RetainedPairDiscovery {
       this.adjacency = bodies.map(() => new Set<number>());
       this.candidateCount = 0;
       this.add(this.index.pairs(bodies, bounds, diagnostics));
+      this.indexRevision = this.index.revision;
     } else if (dirtySlots.length) {
       for (const i of dirtySlots) {
         for (const j of this.adjacency[i]) {
@@ -120,7 +122,13 @@ export class RetainedPairDiscovery {
         }
         this.adjacency[i].clear();
       }
-      this.add(this.index.pairs(bodies, bounds, diagnostics, dirtyBodies));
+      this.add(
+        this.index.pairs(bodies, bounds, diagnostics, dirtyBodies, {
+          revision: this.indexRevision,
+          changedSlots: dirtySlots,
+        }),
+      );
+      this.indexRevision = this.index.revision;
     }
 
     // Store metadata only after discovery has completed successfully.

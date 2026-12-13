@@ -21,6 +21,7 @@ import {
 } from "../src/physics/simulation.ts";
 import { originalCar } from "./support/original-car.mjs";
 import { createRigidBodyPosePath } from "../src/physics/rigid-path.ts";
+import { CorrectionWorkingSet } from "../src/physics/correction-working-set.ts";
 
 const v = (...args) => new Vector3(...args);
 function box(x, half = 0.2) {
@@ -408,4 +409,72 @@ test("original high-angular oblique crash cannot commit the formerly observed .0
     a.state.position.distanceTo(b.state.position) > after + 1,
     "the guard must not create a persistent trap",
   );
+});
+
+test("stable guard paths reuse both correction endpoints but recheck a post-solve crossing", () => {
+  const a = box(0),
+    b = box(0.5),
+    bodies = [a, b],
+    correction = new CorrectionWorkingSet();
+  for (const body of bodies) {
+    body.state.predictedPosition = body.state.position.clone();
+    body.state.predictedOrientation = body.state.orientation.clone();
+  }
+  a.state.predictedPosition.x = 0.05;
+  for (const item of bodies) correction.bounds(item);
+  const run = (travel, stable = true) => {
+    const pa = path(a, v(travel)),
+      pb = path(b);
+    pa.stable = pb.stable = stable;
+    const diagnostics = {};
+    const limits = new BodyTrajectoryGuard().run(
+      bodies,
+      new Map([
+        [a, pa],
+        [b, pb],
+      ]),
+      undefined,
+      diagnostics,
+      undefined,
+      correction,
+    );
+    assert.equal(limits.get(a), guardPairTrajectory(a, b, pa, pb));
+    return {
+      fraction: limits.get(a),
+      hits: diagnostics.correctionEndpointHits,
+    };
+  };
+  assert.deepEqual(run(0.05), { fraction: 1, hits: 4 });
+  assert.deepEqual(run(0.05, false), { fraction: 1, hits: 0 });
+  assert.deepEqual(run(0.06), { fraction: 1, hits: 3 });
+  const crossing = run(0.2);
+  assert.ok(crossing.fraction > 0.49 && crossing.fraction < 0.51);
+  a.hulls[0] = buildBoxHull(v(-0.3, -0.2, -0.2), v(0.3, 0.2, 0.2));
+  assert.ok(run(0.05).fraction < 0.001);
+});
+
+test("angular clearance visits each hull's ordered vertices only once per pair", () => {
+  const a = box(0),
+    b = box(0.5);
+  a.hulls.push(box(0).hulls[0]);
+  b.hulls.push(box(0).hulls[0], box(0).hulls[0]);
+  let visits = 0;
+  for (const body of [a, b])
+    for (const hull of body.hulls)
+      for (const vertex of hull.vertices) {
+        vertex.distanceTo = function (point) {
+          visits++;
+          return Vector3.prototype.distanceTo.call(this, point);
+        };
+      }
+  const pa = path(a),
+    pb = path(b);
+  for (const trajectory of [pa, pb])
+    trajectory.guardMotion = {
+      centerOfMass: v(),
+      delta: v(),
+      angularTravel: 0.01,
+    };
+  assert.equal(guardPairTrajectory(a, b, pa, pb), 1);
+  assert.equal(visits, (2 + 3) * 8);
 });

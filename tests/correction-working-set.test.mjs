@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Quaternion, Vector3 } from "three";
 import { buildBoxHull } from "../src/physics/box-hull.ts";
 import { CorrectionWorkingSet } from "../src/physics/correction-working-set.ts";
+import { BodyBroadphase } from "../src/physics/body-broadphase.ts";
 
 const v = (x = 0, y = 0, z = 0) => new Vector3(x, y, z);
 function body(x = 0) {
@@ -532,4 +533,89 @@ test("OLD pair classification follows OLD/shape edits and resets each tick", () 
   }
   assert.notEqual(query(set.createTick()), previous);
   assert.notEqual(query(set, false), query(set, false));
+});
+
+test("ticks share candidate adjacency while rechecking edits outside the incident set", () => {
+  const owner = new CorrectionWorkingSet(),
+    index = new BodyBroadphase();
+  const a = body(),
+    b = body(5),
+    c = body(9);
+  a.properties.immovable = c.properties.immovable = true;
+  const bodies = [a, b, c];
+  const query = (incident) => {
+    const tick = owner.createTick(),
+      diagnostics = {};
+    const versions = bodies.map((item) => tick.captureGeometry(item));
+    const bounds = bodies.map((item, i) => tick.bounds(item, versions[i]));
+    const pairs = tick.discoverPairs(
+      index,
+      bodies,
+      bounds,
+      versions,
+      diagnostics,
+      incident,
+    );
+    return { pairs, diagnostics };
+  };
+  assert.deepEqual(query().pairs, []);
+  const unchanged = query();
+  assert.equal(unchanged.diagnostics.pairDiscoveryHits, 1);
+  assert.equal(unchanged.diagnostics.nodeTests, 0);
+  b.state.predictedPosition.x = 0;
+  const moved = query(new Set([a]));
+  assert.deepEqual(moved.pairs, [[0, 1]]);
+  assert.equal(moved.diagnostics.pairDiscoveryChangedSources, 1);
+  assert.equal(moved.diagnostics.staticRebuilds, 0);
+  b.hulls[0].vertices[3].x = 6;
+  assert.deepEqual(query(new Set([a])).pairs, [[0, 1]]);
+  assert.deepEqual(query().pairs, [
+    [0, 1],
+    [1, 2],
+  ]);
+  b.properties.immovable = true;
+  assert.deepEqual(query().pairs, []);
+});
+
+test("commit endpoint reuse finishes lazy planes and rejects changed poses and source edits", () => {
+  const set = new CorrectionWorkingSet(),
+    item = body();
+  item.hulls.push(buildBoxHull(v(4, -1, -1), v(5, 1, 1)));
+  const old = item.state,
+    next = {
+      position: old.predictedPosition,
+      orientation: old.predictedOrientation,
+    };
+  const bounds = set.bounds(item);
+  assert.deepEqual(bounds.min.toArray(), [-1, -1, -1]);
+  assert.deepEqual(bounds.max.toArray(), [5.25, 1, 1]);
+  const start = set.guardEndpoint(item, old, false),
+    end = set.guardEndpoint(item, next, true);
+  assert.equal(start.hulls[1].faces.length, 6);
+  assert.equal(end.hulls[1].faces.length, 6);
+  const full = set.geometry(item);
+  assert.equal(start.hulls, full.old);
+  assert.equal(end.hulls, full.next);
+  assert.equal(start.bounds, full.oldHullBounds);
+  assert.equal(end.bounds, full.nextHullBounds);
+  assert.equal(
+    set.guardEndpoint(item, { ...next, position: v(0.125) }, true),
+    undefined,
+  );
+  assert.equal(
+    set.guardEndpoint(
+      item,
+      { ...next, orientation: new Quaternion(0, 0, 1, 0) },
+      true,
+    ),
+    undefined,
+  );
+  item.hulls[1].vertices[0].z += 1;
+  assert.equal(set.guardEndpoint(item, old, false), undefined);
+  assert.equal(set.guardEndpoint(item, next, true), undefined);
+  const edited = set.geometry(item);
+  assert.notEqual(edited.old, start.hulls);
+  assert.notEqual(edited.next, end.hulls);
+  set.bounds(item, set.captureGeometry(item, false));
+  assert.equal(set.guardEndpoint(item, old, false), undefined);
 });

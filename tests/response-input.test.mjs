@@ -247,3 +247,28 @@ test("an explicitly supplied null shape retains its distinct full-certificate id
   assert.notEqual(explicitNull, first);
   assert.equal(set.responseInput(b), explicitNull);
 });
+
+test("moving sealed props invalidate scalar certificates on motion, joint addition and release", () => {
+  const set = new CorrectionWorkingSet(),
+    item = body();
+  item.properties.immovable = false;
+  let previous = set.responseInput(item);
+  const changed = () => {
+    const token = set.responseInput(item);
+    assert.notEqual(token, previous);
+    assert.equal(token, set.responseInput(item));
+    previous = token;
+  };
+  item.state.velocity.x = 0.5;
+  changed();
+  item.state.angularVelocity.z = -0;
+  changed();
+  const { parent } = watchedJoint(item);
+  changed();
+  parent.state.velocity.y = 1;
+  changed();
+  delete item.joint;
+  changed();
+  parent.state.velocity.y = 2;
+  assert.equal(set.responseInput(item), previous);
+});

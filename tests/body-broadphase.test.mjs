@@ -65,7 +65,7 @@ test("body broadphase preserves original pair order, inclusive touches and dupli
   assert.throws(() => index.pairs(bodies, []), /one bound per body/);
 });
 
-test("static topology refits exact bounds and rebuilds for waking, reorder and replacement", () => {
+test("static topology refits exact bounds and rebuilds only for ordinary slot membership changes", () => {
   const index = new BodyBroadphase();
   const bodies = [body(true), body(), body(true), body(true)];
   const bounds = [cube(0), cube(0), cube(100), cube(200)];
@@ -97,10 +97,10 @@ test("static topology refits exact bounds and rebuilds for waking, reorder and r
   [bodies[0], bodies[3]] = [bodies[3], bodies[0]];
   [bounds[0], bounds[3]] = [bounds[3], bounds[0]];
   equivalent(index, bodies, bounds, diagnostics);
-  assert.equal(diagnostics.staticRebuilds, 1);
+  assert.equal(diagnostics.staticRebuilds, 0);
   bodies[0] = body(true);
   equivalent(index, bodies, bounds, diagnostics);
-  assert.equal(diagnostics.staticRebuilds, 1);
+  assert.equal(diagnostics.staticRebuilds, 0);
   bodies.push(body(true));
   bounds.push(cube(100));
   equivalent(index, bodies, bounds, diagnostics);
@@ -461,4 +461,116 @@ test("coincident zero-extent and extreme finite bounds retain stable quality", (
   assert.equal(diagnostics.qualityRebuilds, 0);
   assert.equal(diagnostics.staticRebuilds, 0);
   assert.equal(diagnostics.movingRebuilds, 0);
+});
+
+test("moving-only roster edits retain unchanged static membership", () => {
+  const index = new BodyBroadphase();
+  const bodies = Array.from({ length: 64 }, () => body(true));
+  const bounds = bodies.map((_, i) => cube(i * 10));
+  bodies.push(body());
+  bounds.push(cube(0));
+  const diagnostics = {};
+  equivalent(index, bodies, bounds, diagnostics);
+  for (const edit of [
+    () => {
+      bodies.push(body());
+      bounds.push(cube(10));
+    },
+    () => {
+      bodies[64] = body();
+      bounds[64] = cube(20);
+    },
+    () => {
+      [bodies[64], bodies[65]] = [bodies[65], bodies[64]];
+      [bounds[64], bounds[65]] = [bounds[65], bounds[64]];
+    },
+    () => {
+      bodies.pop();
+      bounds.pop();
+    },
+    () => {
+      bounds[64].min.x = NaN;
+    },
+    () => {
+      bounds[64].copy(cube(30));
+    },
+  ]) {
+    edit();
+    equivalent(index, bodies, bounds, diagnostics);
+    assert.equal(diagnostics.staticRebuilds, 0);
+  }
+});
+
+test("certified small incident queries visit changed and local slots without a roster scan", () => {
+  const index = new BodyBroadphase();
+  let propertyReads = 0,
+    bodyReads = 0,
+    boundReads = 0;
+  const bodies = Array.from({ length: 1024 }, (_, i) => ({
+    get properties() {
+      propertyReads++;
+      return { immovable: i < 1000 };
+    },
+  }));
+  const bounds = bodies.map((_, i) => cube(i * 10));
+  index.pairs(bodies, bounds);
+  bounds[999].copy(bounds[1000]);
+  const track = (array, count) =>
+    new Proxy(array, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) count();
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  const trackedBodies = track(bodies, () => bodyReads++);
+  const trackedBounds = track(bounds, () => boundReads++);
+  propertyReads = 0;
+  const diagnostics = {};
+  const incident = new Set([bodies[1000]]);
+  assert.deepEqual(
+    index.pairs(trackedBodies, trackedBounds, diagnostics, incident, {
+      revision: index.revision,
+      changedSlots: [999],
+    }),
+    [[999, 1000]],
+  );
+  assert.equal(propertyReads, 1);
+  assert.ok(bodyReads < 16, `${bodyReads} body-slot reads`);
+  assert.ok(boundReads < 64, `${boundReads} bound-slot reads`);
+  assert.equal(diagnostics.boundsChanges, 1);
+  assert.equal(diagnostics.staticRebuilds, 0);
+  assert.equal(diagnostics.movingRebuilds, 0);
+  propertyReads = 0;
+  index.pairs(bodies, bounds, diagnostics, new Set(), {
+    revision: index.revision,
+    changedSlots: [],
+  });
+  assert.equal(propertyReads, 0, "empty incident query needs no source visits");
+  assert.equal(diagnostics.nodeTests, 0);
+});
+
+test("intervening index calls invalidate changed-slot certificates", () => {
+  const index = new BodyBroadphase();
+  const bodies = [body(true), body(), body()];
+  const bounds = [cube(0), cube(0), cube(100)];
+  index.pairs(bodies, bounds);
+  const staleRevision = index.revision;
+  const otherBodies = [body(), body(), body()];
+  index.pairs(
+    otherBodies,
+    otherBodies.map(() => cube(200)),
+  );
+  assert.deepEqual(
+    index.pairs(bodies, bounds, {}, new Set([bodies[1]]), {
+      revision: staleRevision,
+      changedSlots: [],
+    }),
+    [[0, 1]],
+  );
+  // Ordinary callers still inspect nonincident mutation with no certificate.
+  bounds[2].copy(cube(0));
+  assert.deepEqual(index.pairs(bodies, bounds, {}, new Set([bodies[1]])), [
+    [0, 1],
+    [1, 2],
+  ]);
 });

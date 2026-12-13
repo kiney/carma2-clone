@@ -1,29 +1,8 @@
 import { Vector3 } from "three";
 import type { CollisionHull } from "./geometry";
+import { hullEdgeDirections, projectHullAxis } from "./sat-directions";
 
 const AXIS_LENGTH_SQUARED_MINIMUM = 1e-12;
-
-function normalized(axis: Vector3): Vector3 | undefined {
-  const lengthSquared = axis.lengthSq();
-  if (
-    !Number.isFinite(lengthSquared) ||
-    lengthSquared < AXIS_LENGTH_SQUARED_MINIMUM
-  )
-    return;
-  return axis.clone().multiplyScalar(1 / Math.sqrt(lengthSquared));
-}
-
-function project(hull: CollisionHull, axis: Vector3): [number, number] {
-  let low = Infinity,
-    high = -Infinity;
-  const count = hull.vertexOrder?.length ?? hull.vertices.length;
-  for (let index = 0; index < count; index++) {
-    const value = hull.vertices[hull.vertexOrder?.[index] ?? index].dot(axis);
-    low = Math.min(low, value);
-    high = Math.max(high, value);
-  }
-  return [low, high];
-}
 
 /** Exact continuous SAT for fixed orientations and linear translation. Each
  * axis contributes two strict depth inequalities; intersecting their temporal
@@ -44,7 +23,10 @@ export function translationHullFraction(
   )
     return 1;
   if (!(Number.isFinite(depthLimit) && depthLimit >= 0)) return 0;
-  const relative = deltaB.clone().sub(deltaA);
+  const relativeX = deltaB.x - deltaA.x,
+    relativeY = deltaB.y - deltaA.y,
+    relativeZ = deltaB.z - deltaA.z;
+  const projections = new Float64Array(4);
   let enter = 0,
     leave = 1,
     axes = 0,
@@ -61,18 +43,32 @@ export function translationHullFraction(
     else leave = Math.min(leave, boundary);
     return enter < leave;
   };
-  const visit = (source: Vector3): boolean => {
-    if (!Number.isFinite(source.lengthSq())) {
+  const visit = (x: number, y: number, z: number): boolean => {
+    const squared = x * x + y * y + z * z;
+    if (!Number.isFinite(squared)) {
       invalid = true;
       return false;
     }
-    const axis = normalized(source);
-    if (!axis) return true;
+    if (squared < AXIS_LENGTH_SQUARED_MINIMUM) return true;
+    const scale = 1 / Math.sqrt(squared);
+    x *= scale;
+    y *= scale;
+    z *= scale;
     axes++;
-    const [al, ah] = project(aWorldOld, axis),
-      [bl, bh] = project(bWorldOld, axis),
-      rate = relative.dot(axis);
-    if (![al, ah, bl, bh, rate].every(Number.isFinite)) {
+    projectHullAxis(aWorldOld, x, y, z, projections, 0);
+    projectHullAxis(bWorldOld, x, y, z, projections, 2);
+    const al = projections[0],
+      ah = projections[1],
+      bl = projections[2],
+      bh = projections[3],
+      rate = relativeX * x + relativeY * y + relativeZ * z;
+    if (
+      !Number.isFinite(al) ||
+      !Number.isFinite(ah) ||
+      !Number.isFinite(bl) ||
+      !Number.isFinite(bh) ||
+      !Number.isFinite(rate)
+    ) {
       invalid = true;
       return false;
     }
@@ -83,15 +79,20 @@ export function translationHullFraction(
   };
   for (const hull of [aWorldOld, bWorldOld])
     for (const face of hull.faces)
-      if (!visit(face.normal)) return invalid ? 0 : 1;
-  const edgeA = new Vector3(),
-    edgeB = new Vector3(),
-    cross = new Vector3();
-  for (const [ai, aj] of aWorldOld.edges) {
-    edgeA.subVectors(aWorldOld.vertices[aj], aWorldOld.vertices[ai]);
-    for (const [bi, bj] of bWorldOld.edges) {
-      edgeB.subVectors(bWorldOld.vertices[bj], bWorldOld.vertices[bi]);
-      if (!visit(cross.crossVectors(edgeA, edgeB))) return invalid ? 0 : 1;
+      if (!visit(face.normal.x, face.normal.y, face.normal.z))
+        return invalid ? 0 : 1;
+  const a = hullEdgeDirections(aWorldOld),
+    b = hullEdgeDirections(bWorldOld);
+  for (let ai = 0; ai < a.count * 3; ai += 3) {
+    const ax = a.values[ai],
+      ay = a.values[ai + 1],
+      az = a.values[ai + 2];
+    for (let bi = 0; bi < b.count * 3; bi += 3) {
+      const bx = b.values[bi],
+        by = b.values[bi + 1],
+        bz = b.values[bi + 2];
+      if (!visit(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx))
+        return invalid ? 0 : 1;
     }
   }
   return axes && enter < leave ? Math.max(0, enter) : 1;
@@ -118,13 +119,30 @@ export function certifiedHullSeparation(
   )
     return false;
   const allowance = rotationAllowanceA + rotationAllowanceB;
-  const witness = (source: Vector3): boolean => {
-    const axis = normalized(source);
-    if (!axis) return false;
-    const [al, ah] = project(aOld, axis),
-      [bl, bh] = project(bOld, axis),
-      travel = relativeDelta.dot(axis);
-    if (![al, ah, bl, bh, travel, allowance].every(Number.isFinite))
+  const projections = new Float64Array(4);
+  const witness = (x: number, y: number, z: number): boolean => {
+    const squared = x * x + y * y + z * z;
+    if (!Number.isFinite(squared) || squared < AXIS_LENGTH_SQUARED_MINIMUM)
+      return false;
+    const inverse = 1 / Math.sqrt(squared);
+    x *= inverse;
+    y *= inverse;
+    z *= inverse;
+    projectHullAxis(aOld, x, y, z, projections, 0);
+    projectHullAxis(bOld, x, y, z, projections, 2);
+    const al = projections[0],
+      ah = projections[1],
+      bl = projections[2],
+      bh = projections[3],
+      travel = relativeDelta.x * x + relativeDelta.y * y + relativeDelta.z * z;
+    if (
+      !Number.isFinite(al) ||
+      !Number.isFinite(ah) ||
+      !Number.isFinite(bl) ||
+      !Number.isFinite(bh) ||
+      !Number.isFinite(travel) ||
+      !Number.isFinite(allowance)
+    )
       return false;
     const scale = Math.max(
       1,
@@ -153,12 +171,9 @@ export function certifiedHullSeparation(
         sign / count,
       );
   }
-  if (witness(centerDelta)) return true;
+  if (witness(centerDelta.x, centerDelta.y, centerDelta.z)) return true;
   for (const hull of [aOld, bOld])
-    for (const face of hull.faces) if (witness(face.normal)) return true;
-  return (
-    witness(new Vector3(1, 0, 0)) ||
-    witness(new Vector3(0, 1, 0)) ||
-    witness(new Vector3(0, 0, 1))
-  );
+    for (const face of hull.faces)
+      if (witness(face.normal.x, face.normal.y, face.normal.z)) return true;
+  return witness(1, 0, 0) || witness(0, 1, 0) || witness(0, 0, 1);
 }

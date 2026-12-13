@@ -7,14 +7,13 @@ import type {
 } from "./contact";
 import {
   hullBounds,
-  hullsBounds,
   collectHullRecoveryGeometry,
   collectPairOldGeometry,
   type CollisionHull,
   type HullRecoveryGeometry,
   type PairOldGeometry,
 } from "./geometry";
-import type { HullBody } from "./pair-guard";
+import type { GuardPose, HullBody } from "./pair-guard";
 import type { RigidJoint } from "./joint";
 import { hasImmutableCollisionHulls } from "./immutable-hulls";
 import type { Surface } from "../world";
@@ -102,19 +101,21 @@ type Walk = (visit: Visit) => void;
 /** Compare the previous scalar/identity stream without allocating deep arrays.
  * A changed stream is captured once. Object.is retains signed zero and NaN. */
 class ExactValues {
-  private values?: unknown[];
+  private readonly values: unknown[] = [];
   token: CorrectionToken = {};
   update(walk: Walk, force = false): boolean {
+    const values = this.values,
+      length = values.length;
     let index = 0,
-      same = !force && !!this.values;
+      changed = force;
     walk((value) => {
-      if (!this.values || !Object.is(value, this.values[index])) same = false;
+      if (!changed && (index >= length || !Object.is(value, values[index])))
+        changed = true;
+      if (changed) values[index] = value;
       index++;
     });
-    if (same && index === this.values!.length) return false;
-    const values: unknown[] = [];
-    walk((value) => values.push(value));
-    this.values = values;
+    if (!changed && index === length) return false;
+    values.length = index;
     this.token = {};
     return true;
   }
@@ -179,7 +180,7 @@ interface ScalarVector {
   y: number;
   z: number;
 }
-interface FixedResponseInput {
+interface SealedResponseInput {
   state: RigidState;
   properties: RigidProperties;
   hulls: CollisionHull[];
@@ -221,12 +222,11 @@ function sameScalarVector(old: ScalarVector, value: Vector3): boolean {
     Object.is(old.z, value.z)
   );
 }
-/** Only producer-certified fixed noncars enter this path. All hot comparisons
- * are direct identities/scalars, with no ancestry or ExactValues visitor walk.
- * Their own joint is excluded from the simulation's active joint roster; wake
- * invalidates eligibility before that joint can affect response prediction. */
-function sameFixedResponse(
-  old: FixedResponseInput,
+/** Producer-sealed noncars can compare the complete scalar response directly.
+ * A moving body must have no joint. Fixed props ignore their own inactive joint
+ * until wake, when the mobility check forces fresh ancestry validation. */
+function sameSealedResponse(
+  old: SealedResponseInput,
   body: CollisionBody,
 ): boolean {
   const { state, properties } = body;
@@ -262,7 +262,7 @@ function sameFixedResponse(
     Object.is(old.ignoreWorldCollisions, body.mechanics?.ignoreWorldCollisions)
   );
 }
-function fixedResponseInput(body: CollisionBody): FixedResponseInput {
+function sealedResponseInput(body: CollisionBody): SealedResponseInput {
   const { state, properties } = body;
   return {
     state,
@@ -422,6 +422,7 @@ function motionValues(
   visit(length);
 }
 interface PoseGeometry {
+  shapeToken: CorrectionToken;
   token: CorrectionToken;
   hulls: CollisionHull[];
   hullBounds: Box3[];
@@ -444,7 +445,7 @@ interface BodyEntry {
   old?: PoseGeometry;
   next?: PoseGeometry;
   geometry?: CorrectionGeometry;
-  fixedResponse?: FixedResponseInput;
+  sealedResponse?: SealedResponseInput;
 }
 interface PairEntry {
   a: CorrectionToken;
@@ -458,7 +459,7 @@ interface WorldEntry {
 }
 
 /** Contact/world use: create inside step(), discard before final commitment.
- * createTick() shares only weak body certificates/geometry across ticks;
+ * createTick() shares weak geometry and version-checked candidate adjacency;
  * per-tick pairs/world results remain independent. The same weak endpoint owner
  * supplies broadphase bounds, dormant geometry and completed contact hulls.
  * capture() checks unversioned geometry contents as well as identities. Reuse
@@ -473,10 +474,6 @@ export class CorrectionWorkingSet {
   private pairs = new Map<HullBody, Map<HullBody, PairEntry>>();
   private worlds = new Map<HullBody, Map<boolean, WorldEntry>>();
   private nativeWorldFeatures?: NativeWorldContactCache;
-  private pairDiscovery?: {
-    index: BodyBroadphase;
-    value: RetainedPairDiscovery;
-  };
   private oldPairFeatures = new Map<
     CollisionHull,
     Map<CollisionHull, PairOldGeometry>
@@ -492,12 +489,16 @@ export class CorrectionWorkingSet {
   constructor(
     public diagnostics?: CorrectionDiagnostics,
     private readonly bodies = new WeakMap<HullBody, BodyEntry>(),
+    private readonly discoveries = new WeakMap<
+      BodyBroadphase,
+      RetainedPairDiscovery
+    >(),
   ) {}
   /** Retain exact geometry certificates weakly, but give every tick fresh
    * contact/world maps. Contents are still checked by capture(), including
    * unversioned source mutation; no solved rows or safe fractions survive. */
   createTick(diagnostics?: CorrectionDiagnostics): CorrectionWorkingSet {
-    return new CorrectionWorkingSet(diagnostics, this.bodies);
+    return new CorrectionWorkingSet(diagnostics, this.bodies, this.discoveries);
   }
   private count(key: keyof CorrectionDiagnostics, amount = 1) {
     if (this.diagnostics)
@@ -526,15 +527,15 @@ export class CorrectionWorkingSet {
   responseInput(body: HullBody): CorrectionToken {
     const entry = this.entry(body),
       shaped = body as CollisionBody;
-    const fixed =
+    const sealed =
       shaped.kind === "noncar" &&
-      !!body.properties.immovable &&
+      (body.properties.immovable || shaped.joint === undefined) &&
       shaped.shape === undefined &&
       hasImmutableCollisionHulls(body.hulls);
     if (
-      fixed &&
-      entry.fixedResponse &&
-      sameFixedResponse(entry.fixedResponse, shaped)
+      sealed &&
+      entry.sealedResponse &&
+      sameSealedResponse(entry.sealedResponse, shaped)
     )
       return entry.response.token;
     entry.shape.update((visit) => shapeValues(shaped, visit));
@@ -544,7 +545,7 @@ export class CorrectionWorkingSet {
       poseNumbers(body.state.orientation, visit);
       motionValues(shaped, visit, entry.ancestry, true);
     });
-    entry.fixedResponse = fixed ? fixedResponseInput(shaped) : undefined;
+    entry.sealedResponse = sealed ? sealedResponseInput(shaped) : undefined;
     return entry.response.token;
   }
   /** Geometry validity excludes velocities, friction and joint ancestry. They
@@ -666,11 +667,15 @@ export class CorrectionWorkingSet {
       "boundsVertexTransforms",
       body.hulls.reduce((n, h) => n + h.vertices.length, 0),
     );
+    const boxes = hulls.map(hullBounds),
+      bounds = new Box3();
+    for (const box of boxes) bounds.union(box);
     const value: PoseGeometry = {
       token,
+      shapeToken: snapshot.shapeToken,
       hulls,
-      hullBounds: hulls.map(hullBounds),
-      bounds: hullsBounds(hulls),
+      hullBounds: boxes,
+      bounds,
       complete: false,
     };
     if (predicted) entry.next = value;
@@ -708,6 +713,51 @@ export class CorrectionWorkingSet {
     };
     return entry.geometry.bounds;
   }
+  private completePlanes(value: PoseGeometry) {
+    if (value.complete) this.count("geometryHits");
+    else {
+      for (const hull of value.hulls) {
+        const position = hull.position!,
+          orientation = hull.orientation!;
+        hull.faces = hull.localHull!.faces.map((face) => {
+          const normal = face.normal.clone().applyQuaternion(orientation);
+          return {
+            normal,
+            constant: face.constant + normal.dot(position),
+            indices: face.indices,
+          };
+        });
+      }
+      value.complete = true;
+      this.count("geometryTransforms", value.hulls.length);
+    }
+  }
+  /** Borrow only the transformed vertices, planes and polygon boxes. The
+   * final trajectory may differ from both state slots after a solve or world
+   * clamp. Check the actual sampled pose and re-read mutable source geometry. */
+  guardEndpoint(body: HullBody, pose: GuardPose, predicted: boolean) {
+    const entry = this.bodies.get(body);
+    if (!entry?.geometrySnapshot?.cacheable) return;
+    const value = predicted ? entry.next : entry.old;
+    const hull = value?.hulls[0];
+    if (!value || !hull) return;
+    const p = hull.position!,
+      q = hull.orientation!;
+    if (
+      !Object.is(p.x, pose.position.x) ||
+      !Object.is(p.y, pose.position.y) ||
+      !Object.is(p.z, pose.position.z) ||
+      !Object.is(q.x, pose.orientation.x) ||
+      !Object.is(q.y, pose.orientation.y) ||
+      !Object.is(q.z, pose.orientation.z) ||
+      !Object.is(q.w, pose.orientation.w)
+    )
+      return;
+    entry.shape.update((visit) => shapeValues(body as CollisionBody, visit));
+    if (value.shapeToken !== entry.shape.token) return;
+    this.completePlanes(value);
+    return { hulls: value.hulls, bounds: value.hullBounds };
+  }
   geometry(
     body: HullBody,
     snapshot: CorrectionGeometrySnapshot = this.capture(body),
@@ -717,23 +767,7 @@ export class CorrectionWorkingSet {
     const entry = this.entry(body);
     const sample = (predicted: boolean): PoseGeometry => {
       const value = this.poseGeometry(body, snapshot, predicted);
-      if (value.complete) this.count("geometryHits");
-      else {
-        for (const hull of value.hulls) {
-          const position = hull.position!,
-            orientation = hull.orientation!;
-          hull.faces = hull.localHull!.faces.map((face) => {
-            const normal = face.normal.clone().applyQuaternion(orientation);
-            return {
-              normal,
-              constant: face.constant + normal.dot(position),
-              indices: face.indices,
-            };
-          });
-        }
-        value.complete = true;
-        this.count("geometryTransforms", value.hulls.length);
-      }
+      this.completePlanes(value);
       if (
         boundsForPose &&
         (value.provider !== boundsForPose || !value.providerBounds)
@@ -937,15 +971,13 @@ export class CorrectionWorkingSet {
     diagnostics?: BodyBroadphaseDiagnostics & PairDiscoveryDiagnostics,
     incident?: ReadonlySet<Body>,
   ): [number, number][] {
-    if (this.pairDiscovery?.index !== index)
-      this.pairDiscovery = { index, value: new RetainedPairDiscovery(index) };
-    return this.pairDiscovery.value.pairs(
-      bodies,
-      bounds,
-      versions,
-      diagnostics,
-      incident,
-    );
+    let discovery = this.discoveries.get(index);
+    if (!discovery)
+      this.discoveries.set(
+        index,
+        (discovery = new RetainedPairDiscovery(index)),
+      );
+    return discovery.pairs(bodies, bounds, versions, diagnostics, incident);
   }
   pair(
     a: HullBody,

@@ -622,6 +622,10 @@ test("captured translating bodies revalidate unequal prefixes before committing 
   assert.ok(limits.get(prop) < 1);
   assert.equal(limits.get(car), limits.get(prop));
   assert.ok(diagnostics.revalidationCalls > 0);
+  assert.ok(
+    diagnostics.prefixSampleHits > 0,
+    "a prefix reuses the full path OLD sample",
+  );
   assert.ok(diagnostics.translationHullQueries > 0);
   assert.equal(diagnostics.sampledIntervals, 0);
   assert.equal(diagnostics.conservativeFallbacks, 0);
@@ -659,3 +663,25 @@ for (const mutation of [
     assert.equal(diagnostics.translationHullQueries, 0);
     if (mutation !== "immovable") assert.ok(diagnostics.sampledIntervals > 0);
   });
+
+test("unequal prefixes reuse interior samples at the same effective time", () => {
+  const prop = body(v(), 0.125),
+    wall = body(v(0.746), 0.125, true),
+    observer = body(v(0, 0.3), 0.125);
+  // A full 100-interval sweep and a clipped 50-interval sweep visit the
+  // same first 51 poses. An uncertified motion envelope forces sampling.
+  const travel = 2 * (wall.state.position.x - 0.25 + 1e-6);
+  const observe = () => observer.state;
+  observe.stable = true;
+  const paths = new Map([
+    [prop, move(prop, v(travel))],
+    [wall, createRigidBodyPosePath(wall, STEP)],
+    [observer, observe],
+  ]);
+  const { limits, diagnostics } = run(paths);
+  assert.equal(limits.get(prop), 0.5);
+  assert.equal(limits.get(observer), 1);
+  assert.equal(diagnostics.revalidationCalls, 1);
+  assert.equal(diagnostics.sampledIntervals, 150);
+  assert.equal(diagnostics.prefixSampleHits, 51);
+});

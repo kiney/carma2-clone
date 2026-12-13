@@ -38,8 +38,11 @@ grid explosion caused by extreme pedestrian bone motion. The 529 ms frame
 took 28 and 47 ms in two runs. PERF-45 tracks remaining low-impulse retries
 in the separate severe Eagle3 crash.
 
-P2 candidates in order are PERF-33 (pair guards),
-PERF-40 (glass bursts), PERF-35 (world queries), PERF-32 (crowds),
+[PERF-33](../docs/body-pair-performance.md#perf-33-shared-collision-geometry)
+reduced duplicate hull transforms and retained pair discovery across ticks.
+The three vehicle pairs used 68 new guard transforms, down from 108.
+
+Remaining P2 candidates in order are PERF-40 (glass bursts), PERF-35 (world queries), PERF-32 (crowds),
 PERF-42 (shape crush), PERF-34 (solver) and PERF-45 (debris support).
 Select by measured phase cost.
 PERF-37 now owns skipped high-refresh HUD and NONCAR work. PERF-26 stays

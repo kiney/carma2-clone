@@ -2,9 +2,15 @@ import { Vector3, type Quaternion } from "three";
 import type { CollisionHull } from "./geometry";
 import { hullPenetrationExceeds } from "./geometry";
 import { translationHullFraction } from "./continuous-sat";
+import {
+  hullEdgeDirections,
+  projectHullAxis,
+  SatDirections,
+} from "./sat-directions";
 
 // Native advanceRigidBody first-order branch, HW4b8fd0/4c1990/4c1cc0.
 const SMALL_ROTATION_SQUARED = 1e-7;
+const MAX_STORED_AXES = 2048;
 const FIRST_ORDER_LIMIT = 0.00800000037997961;
 const RAD_TO_ANGLE = 10430.378350470453;
 const ANGLE_TO_RAD = (2 * Math.PI) / 65536;
@@ -115,8 +121,12 @@ function translated(hull: CollisionHull, delta: Vector3): CollisionHull {
 }
 function radius(hull: CollisionHull, center: Vector3): number {
   let value = 0;
-  for (const index of hull.vertexOrder ?? hull.vertices.map((_, i) => i))
-    value = Math.max(value, hull.vertices[index].distanceTo(center));
+  const count = hull.vertexOrder?.length ?? hull.vertices.length;
+  for (let i = 0; i < count; i++)
+    value = Math.max(
+      value,
+      hull.vertices[hull.vertexOrder?.[i] ?? i].distanceTo(center),
+    );
   return value;
 }
 const frozenThickness = new WeakMap<CollisionHull, number>();
@@ -129,12 +139,16 @@ function hullThickness(hull: CollisionHull): number {
     new Vector3(0, 1, 0),
     new Vector3(0, 0, 1),
   ];
+  const projection = new Float64Array(2);
   for (const face of hull.faces) axes.push(face.normal);
   for (const direction of axes) {
     const squared = direction.lengthSq();
     if (!(Number.isFinite(squared) && squared > 1e-12)) continue;
-    const [low, high] = project(hull, direction);
-    thickness = Math.min(thickness, (high - low) / Math.sqrt(squared));
+    projectHullAxis(hull, direction.x, direction.y, direction.z, projection, 0);
+    thickness = Math.min(
+      thickness,
+      (projection[1] - projection[0]) / Math.sqrt(squared),
+    );
   }
   if (!(Number.isFinite(thickness) && thickness >= 0)) return 0;
   if (
@@ -181,32 +195,26 @@ function chordError(
     angleUnits(motion, lo) === 0 ? Math.sqrt(SMALL_ROTATION_SQUARED) : 0;
   return radius * ((angle * angle) / 8 + 2 * ANGLE_TO_RAD + gate);
 }
-function project(hull: CollisionHull, axis: Vector3): [number, number] {
-  let low = Infinity,
-    high = -Infinity;
-  for (const index of hull.vertexOrder ?? hull.vertices.map((_, i) => i)) {
-    const value = hull.vertices[index].dot(axis);
-    low = Math.min(low, value);
-    high = Math.max(high, value);
-  }
-  return [low, high];
+function projectedError(
+  motion: FirstOrderMotion | undefined,
+  error: number,
+  x: number,
+  y: number,
+  z: number,
+): number {
+  if (!motion) return 0;
+  const axis = motion.axisWorld;
+  const dot = x * axis.x + y * axis.y + z * axis.z;
+  return error * Math.sqrt(Math.max(0, 1 - dot ** 2));
 }
+
 function edgeDirections(
   hull: CollisionHull,
-  cache: WeakMap<CollisionHull, Vector3[]>,
-): Vector3[] {
+  cache: WeakMap<CollisionHull, SatDirections>,
+): SatDirections {
   const cached = cache.get(hull);
   if (cached) return cached;
-  const directions: Vector3[] = [];
-  for (const [a, b] of hull.edges) {
-    const direction = hull.vertices[b].clone().sub(hull.vertices[a]);
-    const squared = direction.lengthSq();
-    if (!(squared > 1e-12 && Number.isFinite(squared))) continue;
-    direction.multiplyScalar(1 / Math.sqrt(squared));
-    if (directions.some((old) => Math.abs(old.dot(direction)) > 1 - 1e-12))
-      continue;
-    directions.push(direction);
-  }
+  const directions = hullEdgeDirections(hull, true);
   cache.set(hull, directions);
   return directions;
 }
@@ -223,14 +231,29 @@ function overlapWindow(
   a1: CollisionHull,
   b0: CollisionHull,
   b1: CollisionHull,
-  error: (axis: Vector3) => number,
+  error: (x: number, y: number, z: number) => number,
   depthLimit: number,
-  directions: WeakMap<CollisionHull, Vector3[]>,
+  directions: WeakMap<CollisionHull, SatDirections>,
+  seenAxes: SatDirections,
+  projections: Float64Array,
 ): [number, number] | null | undefined {
   let enter = 0,
     leave = 1,
     invalid = false;
-  const seenAxes: Vector3[] = [];
+  // Reserve bounded scratch even for large custom hulls. When full, test
+  // further witnesses directly so an allocation limit never loses an axis.
+  seenAxes.reset(
+    Math.min(
+      MAX_STORED_AXES,
+      3 +
+        a0.faces.length +
+        a1.faces.length +
+        b0.faces.length +
+        b1.faces.length +
+        a0.edges.length * b0.edges.length +
+        a1.edges.length * b1.edges.length,
+    ),
+  );
   const inequality = (old: number, next: number) => {
     const rate = next - old;
     if (rate === 0) return old > 0;
@@ -239,54 +262,72 @@ function overlapWindow(
     else leave = Math.min(leave, crossing);
     return enter < leave;
   };
-  const visit = (source: Vector3) => {
-    const squared = source.lengthSq();
+  const visit = (x: number, y: number, z: number) => {
+    const squared = x * x + y * y + z * z;
     if (!Number.isFinite(squared)) {
       invalid = true;
       return false;
     }
     if (squared < 1e-12) return true;
-    const axis = source.clone().multiplyScalar(1 / Math.sqrt(squared));
-    // Endpoint hulls commonly repeat the same box/parallel-face directions.
-    // Omitting a redundant witness can only leave a wider uncertain window.
-    if (seenAxes.some((old) => Math.abs(old.dot(axis)) > 1 - 1e-12))
-      return true;
-    seenAxes.push(axis);
-    const [al0, ah0] = project(a0, axis),
-      [al1, ah1] = project(a1, axis),
-      [bl0, bh0] = project(b0, axis),
-      [bl1, bh1] = project(b1, axis);
-    const values = [al0, ah0, al1, ah1, bl0, bh0, bl1, bh1];
-    if (!values.every(Number.isFinite)) {
-      invalid = true;
-      return false;
+    const scale = 1 / Math.sqrt(squared);
+    x *= scale;
+    y *= scale;
+    z *= scale;
+    // Exact equality only: near-parallel witnesses can separate thin/skew hulls.
+    if (seenAxes.count < MAX_STORED_AXES && !seenAxes.add(x, y, z)) return true;
+    projectHullAxis(a0, x, y, z, projections, 0);
+    projectHullAxis(a1, x, y, z, projections, 2);
+    projectHullAxis(b0, x, y, z, projections, 4);
+    projectHullAxis(b1, x, y, z, projections, 6);
+    let maximum = 1;
+    for (let i = 0; i < 8; i++) {
+      const value = projections[i];
+      if (!Number.isFinite(value)) {
+        invalid = true;
+        return false;
+      }
+      maximum = Math.max(maximum, Math.abs(value));
     }
-    const padding =
-      1e-10 + 64 * Number.EPSILON * Math.max(1, ...values.map(Math.abs));
-    const allowance = error(axis) + padding - depthLimit;
+    const al0 = projections[0],
+      ah0 = projections[1],
+      al1 = projections[2],
+      ah1 = projections[3],
+      bl0 = projections[4],
+      bh0 = projections[5],
+      bl1 = projections[6],
+      bh1 = projections[7];
+    const padding = 1e-10 + 64 * Number.EPSILON * maximum;
+    const allowance = error(x, y, z) + padding - depthLimit;
     return (
       inequality(ah0 - bl0 + allowance, ah1 - bl1 + allowance) &&
       inequality(bh0 - al0 + allowance, bh1 - al1 + allowance)
     );
   };
-  const axes = [
-    new Vector3(1, 0, 0),
-    new Vector3(0, 1, 0),
-    new Vector3(0, 0, 1),
-  ];
-  for (const axis of axes) if (!visit(axis)) return invalid ? undefined : null;
+  if (!visit(1, 0, 0) || !visit(0, 1, 0) || !visit(0, 0, 1))
+    return invalid ? undefined : null;
   for (const hull of [a0, b0, a1, b1])
     for (const face of hull.faces)
-      if (!visit(face.normal)) return invalid ? undefined : null;
-  const cross = new Vector3();
+      if (!visit(face.normal.x, face.normal.y, face.normal.z))
+        return invalid ? undefined : null;
   for (const [a, b] of [
     [a0, b0],
     [a1, b1],
-  ])
-    for (const edgeA of edgeDirections(a, directions))
-      for (const edgeB of edgeDirections(b, directions))
-        if (!visit(cross.crossVectors(edgeA, edgeB)))
+  ]) {
+    const da = edgeDirections(a, directions),
+      db = edgeDirections(b, directions);
+    for (let ai = 0; ai < da.count * 3; ai += 3) {
+      const ax = da.values[ai],
+        ay = da.values[ai + 1],
+        az = da.values[ai + 2];
+      for (let bi = 0; bi < db.count * 3; bi += 3) {
+        const bx = db.values[bi],
+          by = db.values[bi + 1],
+          bz = db.values[bi + 2];
+        if (!visit(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx))
           return invalid ? undefined : null;
+      }
+    }
+  }
   return [Math.max(0, enter), Math.min(1, leave)];
 }
 
@@ -334,7 +375,9 @@ export function guardFirstOrderHull(
   const pending: [number, number, number][] = [];
   // Geometry snapshots are immutable for this captured guard call; mutable
   // source/custom hulls never retain direction caches across calls.
-  const directions = new WeakMap<CollisionHull, Vector3[]>();
+  const directions = new WeakMap<CollisionHull, SatDirections>();
+  const seenAxes = new SatDirections();
+  const projections = new Float64Array(8);
   for (let i = intervals - 1; i >= 0; i--)
     pending.push([i / intervals, (i + 1) / intervals, 0]);
   let best = 1,
@@ -406,19 +449,13 @@ export function guardFirstOrderHull(
       a1,
       b0,
       b1,
-      (axis) => {
-        const projected = (
-          motion: FirstOrderMotion | undefined,
-          error: number,
-        ) =>
-          motion
-            ? error *
-              Math.sqrt(Math.max(0, 1 - axis.dot(motion.axisWorld) ** 2))
-            : 0;
-        return projected(motionA, errorA) + projected(motionB, errorB);
-      },
+      (x, y, z) =>
+        projectedError(motionA, errorA, x, y, z) +
+        projectedError(motionB, errorB, x, y, z),
       depthLimit,
       directions,
+      seenAxes,
+      projections,
     );
     if (window === undefined) {
       count?.("firstOrderFallbacks");

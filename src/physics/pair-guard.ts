@@ -1,5 +1,6 @@
 import type { EdgeFeatureDiagnostics } from "./edge-feature-index";
 import { Box3, Quaternion, Vector3 } from "three";
+import type { CorrectionWorkingSet } from "./correction-working-set";
 import type { RigidBody } from "./contact";
 import {
   BodyBroadphase,
@@ -132,6 +133,8 @@ function at(body: HullBody, path: PosePath, fraction: number) {
 export interface BodyGuardDiagnostics extends BodyBroadphaseDiagnostics {
   hullTransforms: number;
   snapshotHits: number;
+  correctionEndpointHits: number;
+  prefixSampleHits: number;
   pairGuardCalls: number;
   maskTests: number;
   maskRejected: number;
@@ -200,6 +203,7 @@ class GuardWorkingSet {
     HullBody,
     { path: PosePath; geometry: GeometrySnapshot }
   >();
+  readonly prefixes = new Map<PosePath, { source: PosePath; limit: number }>();
   private samples = new Map<
     HullBody,
     Map<PosePath, Map<number, GeometrySnapshot>>
@@ -208,6 +212,7 @@ class GuardWorkingSet {
     private diagnostics?: BodyGuardDiagnostics,
     private immutable?: ImmutableGuardGeometry,
     readonly edgeDiagnostics?: EdgeFeatureDiagnostics,
+    private readonly correction?: Pick<CorrectionWorkingSet, "guardEndpoint">,
   ) {}
   radius(body: HullBody): number {
     let value = this.radii.get(body);
@@ -232,6 +237,26 @@ class GuardWorkingSet {
   admitRecoveryHull() {
     if (this.diagnostics) this.diagnostics.recoveryHullAdmissions++;
   }
+  private geometry(
+    body: HullBody,
+    pose: GuardPose,
+    time: number,
+  ): GeometrySnapshot {
+    if (this.correction && (time === 0 || time === 1)) {
+      const endpoint = this.correction.guardEndpoint(body, pose, time === 1);
+      if (endpoint) {
+        if (this.diagnostics) this.diagnostics.correctionEndpointHits++;
+        return endpoint;
+      }
+    }
+    if (this.diagnostics) this.diagnostics.hullTransforms += body.hulls.length;
+    return {
+      hulls: body.hulls.map((hull) =>
+        transformHull(hull, pose.position, pose.orientation),
+      ),
+      bounds: [],
+    };
+  }
   sample(body: HullBody, path: PosePath, fraction: number): GeometrySnapshot {
     if (body.properties.immovable && path.constantPose) {
       const old = this.constants.get(body);
@@ -245,49 +270,40 @@ class GuardWorkingSet {
       if (geometry) {
         if (this.diagnostics) this.diagnostics.snapshotHits++;
       } else {
-        geometry = {
-          hulls: body.hulls.map((hull) =>
-            transformHull(hull, pose.position, pose.orientation),
-          ),
-          bounds: [],
-        };
-        if (this.diagnostics)
-          this.diagnostics.hullTransforms += body.hulls.length;
+        geometry = this.geometry(body, pose, 0);
         if (retain) this.immutable?.set(body, pose, geometry);
       }
       this.constants.set(body, { path, geometry });
       return geometry;
     }
-    const key = path.constantPose ? 0 : fraction;
+    // A clipped endpoint t=1 is an interior point of the original path.
+    // Use exactly the same multiplication as the prefix sampler, with no
+    // rounding across native rotation steps.
+    const prefix = this.prefixes.get(path);
+    const source = prefix?.source ?? path;
+    const time = source.constantPose
+      ? 0
+      : prefix
+        ? fraction * prefix.limit
+        : fraction;
     let paths = this.samples.get(body);
     if (!paths) this.samples.set(body, (paths = new Map()));
-    let samples = paths.get(path);
-    if (!samples) paths.set(path, (samples = new Map()));
-    let value = samples.get(key);
-    if (value) {
-      if (this.diagnostics) this.diagnostics.snapshotHits++;
-      return value;
+    let samples = paths.get(source);
+    if (!samples) paths.set(source, (samples = new Map()));
+    const cached = samples.get(time);
+    if (cached) {
+      if (this.diagnostics) {
+        this.diagnostics.snapshotHits++;
+        if (prefix) this.diagnostics.prefixSampleHits++;
+      }
+      return cached;
     }
-    const pose = path.constantPose ?? path(fraction);
-    const retain =
-      body.properties.immovable &&
-      path.constantPose &&
-      hasImmutableCollisionHulls(body.hulls);
-    if (retain) value = this.immutable?.get(body, pose);
-    if (value) {
-      if (this.diagnostics) this.diagnostics.snapshotHits++;
-      samples.set(key, value);
-      return value;
-    }
-    value = {
-      hulls: body.hulls.map((hull) =>
-        transformHull(hull, pose.position, pose.orientation),
-      ),
-      bounds: [],
-    };
-    if (this.diagnostics) this.diagnostics.hullTransforms += body.hulls.length;
-    if (retain) this.immutable?.set(body, pose, value);
-    samples.set(key, value);
+    const value = this.geometry(
+      body,
+      source.constantPose ?? source(time),
+      time,
+    );
+    samples.set(time, value);
     return value;
   }
 }
@@ -371,26 +387,25 @@ export function guardPairTrajectory(
   };
   const motionA = envelopeFor(pathA),
     motionB = envelopeFor(pathB);
-  const allowance = (
-    body: HullBody,
-    i: number,
-    envelope: GuardMotionEnvelope,
-  ) => {
+  const allowances = (body: HullBody, envelope: GuardMotionEnvelope) => {
     const centerError = envelope.centerError ?? 0;
-    if (envelope.angularTravel === 0) return centerError;
-    let radius = 0;
-    const hull = body.hulls[i];
-    for (const index of hull.vertexOrder ??
-      hull.vertices.map((_, index) => index))
-      radius = Math.max(
-        radius,
-        hull.vertices[index].distanceTo(envelope.centerOfMass),
-      );
-    return (
-      centerError +
-      radius * 2 * Math.sin(Math.min(envelope.angularTravel, Math.PI) / 2)
-    );
+    const chord = 2 * Math.sin(Math.min(envelope.angularTravel, Math.PI) / 2);
+    return body.hulls.map((hull) => {
+      if (envelope.angularTravel === 0) return centerError;
+      let radius = 0;
+      const count = hull.vertexOrder?.length ?? hull.vertices.length;
+      for (let i = 0; i < count; i++)
+        radius = Math.max(
+          radius,
+          hull.vertices[hull.vertexOrder?.[i] ?? i].distanceTo(
+            envelope.centerOfMass,
+          ),
+        );
+      return centerError + radius * chord;
+    });
   };
+  const rotationsA = motionA && motionB ? allowances(a, motionA) : undefined,
+    rotationsB = motionA && motionB ? allowances(b, motionB) : undefined;
   const relativeDelta =
     motionA && motionB ? motionB.delta.clone().sub(motionA.delta) : undefined;
   // Whole-phase separation uses a global OLD-relative angular envelope. It is
@@ -398,10 +413,10 @@ export function guardPairTrajectory(
   // multiplying a presumed local angular rate by each small interval is not.
   const clear = oldA.map((hullA, i) =>
     oldB.map((hullB, j) => {
-      if (!motionA || !motionB || !relativeDelta) return false;
+      if (!rotationsA || !rotationsB || !relativeDelta) return false;
       workingSet?.count("clearanceHullTests");
-      const rotationA = allowance(a, i, motionA),
-        rotationB = allowance(b, j, motionB);
+      const rotationA = rotationsA[i],
+        rotationB = rotationsB[j];
       const aa = bounds(oldSampleA, i),
         bb = bounds(oldSampleB, j);
       // Shared OLD AABBs cheaply witness separation for most broadphase
@@ -492,6 +507,11 @@ export function guardPairTrajectory(
   if (
     (pathA.constantPose || pathA.firstOrderMotion) &&
     (pathB.constantPose || pathB.firstOrderMotion) &&
+    // One unresolved OLD depth forces the detailed escape walk for the
+    // pair. Detect it before spending subdivision work on earlier cells.
+    !allowed.some((row, i) =>
+      row.some((depth, j) => depth > 0 && !ignored(i, j)),
+    ) &&
     oldA.every((hull) => hull.faces.length > 0) &&
     oldB.every((hull) => hull.faces.length > 0)
   ) {
@@ -500,12 +520,6 @@ export function guardPairTrajectory(
     for (let i = 0; i < oldA.length && complete; i++)
       for (let j = 0; j < oldB.length; j++) {
         if (ignored(i, j)) continue;
-        // Nonadmitted OLD depth retains the former decreasing escape allowance.
-        // This free-path algorithm certifies newly clear convex hull cells.
-        if (allowed[i][j] > 0) {
-          complete = false;
-          break;
-        }
         const value = guardFirstOrderHull({
           sourceA: a.hulls[i],
           sourceB: b.hulls[j],
@@ -762,9 +776,12 @@ export class BodyTrajectoryGuard {
     pairAllowed?: BodyPairPredicate,
     diagnostics?: BodyGuardDiagnostics,
     edgeDiagnostics?: EdgeFeatureDiagnostics,
+    correction?: Pick<CorrectionWorkingSet, "guardEndpoint">,
   ): Map<HullBody, number> {
     if (diagnostics) {
       diagnostics.hullTransforms =
+        diagnostics.correctionEndpointHits =
+        diagnostics.prefixSampleHits =
         diagnostics.snapshotHits =
         diagnostics.pairGuardCalls =
         diagnostics.maskRejected =
@@ -790,6 +807,7 @@ export class BodyTrajectoryGuard {
       diagnostics,
       this.immutable,
       edgeDiagnostics,
+      correction,
     );
     const parents = bodies.map((_, i) => i);
     const roots = bodies.map(attachmentRoot);
@@ -976,6 +994,7 @@ export class BodyTrajectoryGuard {
             angularTravel: source.guardMotion.angularTravel,
             centerError: source.guardMotion.centerError,
           };
+        workingSet.prefixes.set(path, { source, limit: value });
         wrappers.set(body, { limit: value, path });
         return path;
       };

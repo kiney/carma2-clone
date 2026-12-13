@@ -23,9 +23,9 @@ function oracle(bodies, bounds, incident) {
 
 class CountingIndex extends BodyBroadphase {
   calls = [];
-  pairs(bodies, bounds, diagnostics, incident) {
+  pairs(bodies, bounds, diagnostics, incident, update) {
     this.calls.push(incident ? new Set(incident) : undefined);
-    return super.pairs(bodies, bounds, diagnostics, incident);
+    return super.pairs(bodies, bounds, diagnostics, incident, update);
   }
 }
 
@@ -95,9 +95,9 @@ test("response-only changes hit retained adjacency without querying the persiste
   assert.equal(diagnostics.pairDiscoveryHits, 0);
   assert.equal(diagnostics.boundsChanges, 0);
   assert.ok(diagnostics.nodeTests > 0);
-  // A new tick retains the existing BVH but establishes its own adjacency.
-  check(new RetainedPairDiscovery(index), bodies, bounds, versions);
-  assert.equal(index.calls.length, 3);
+  // Tick boundaries do not discard adjacency or re-query stable sources.
+  check(discovery, bodies.slice(), bounds.slice(), versions.slice());
+  assert.equal(index.calls.length, 2);
 });
 
 test("changed nonincident neighbors discover and remove contacts before incident selection", () => {
@@ -301,4 +301,98 @@ test("seeded motion, versions, roster churn and duplicate classes match the exac
     assert.equal(hit.pairDiscoveryHits, 1);
     assert.equal(hit.nodeTests, 0);
   }
+});
+
+test("retained discovery rejects stale index state after another consumer's query", () => {
+  const index = new BodyBroadphase();
+  const discovery = new RetainedPairDiscovery(index);
+  const bodies = [body(true), body(), body()];
+  const bounds = [cube(0), cube(0), cube(100)];
+  const versions = bodies.map(() => ({}));
+  check(discovery, bodies, bounds, versions);
+  const foreignBodies = [body(), body(true), body(true)];
+  index.pairs(
+    foreignBodies,
+    foreignBodies.map(() => cube(300)),
+  );
+  check(discovery, bodies, bounds, versions); // Cached adjacency remains valid.
+  bounds[2] = cube(0);
+  versions[2] = {};
+  check(discovery, bodies, bounds, versions, new Set([bodies[0]]));
+  bounds[1] = cube(200);
+  versions[1] = {};
+  check(discovery, bodies, bounds, versions);
+});
+
+test("retained discovery preserves the static index through moving roster churn", () => {
+  const index = new BodyBroadphase();
+  const discovery = new RetainedPairDiscovery(index);
+  const bodies = Array.from({ length: 40 }, () => body(true));
+  const bounds = bodies.map((_, i) => cube(i * 10));
+  const versions = bodies.map(() => ({}));
+  bodies.push(body());
+  bounds.push(cube(0));
+  versions.push({});
+  check(discovery, bodies, bounds, versions);
+  for (const edit of [
+    () => {
+      bounds[40] = cube(10);
+      versions[40] = {};
+    },
+    () => {
+      bodies.push(body());
+      bounds.push(cube(20));
+      versions.push({});
+    },
+    () => {
+      for (const array of [bodies, bounds, versions])
+        [array[40], array[41]] = [array[41], array[40]];
+    },
+    () => {
+      bodies.pop();
+      bounds.pop();
+      versions.pop();
+    },
+  ]) {
+    edit();
+    const diagnostics = check(discovery, bodies, bounds, versions);
+    assert.equal(diagnostics.staticRebuilds, 0);
+  }
+});
+
+test("validated versions certify only dirty index slots on subsequent ticks", () => {
+  const index = new BodyBroadphase();
+  const discovery = new RetainedPairDiscovery(index);
+  const bodies = Array.from({ length: 256 }, (_, i) => body(i < 240));
+  let ordinaryChecks = 0;
+  const bounds = bodies.map((_, i) => {
+    const bound = cube(i * 10);
+    bound.isEmpty = () => {
+      ordinaryChecks++;
+      return Box3.prototype.isEmpty.call(bound);
+    };
+    return bound;
+  });
+  const versions = bodies.map(() => ({}));
+  check(discovery, bodies, bounds, versions);
+  bounds[241].copy(bounds[240]);
+  versions[241] = {};
+  ordinaryChecks = 0;
+  const diagnostics = check(
+    discovery,
+    bodies,
+    bounds,
+    versions,
+    new Set([bodies[240]]),
+  );
+  assert.ok(
+    ordinaryChecks <= 3,
+    `${ordinaryChecks} ordinary-bound checks for one changed source in a 256-body roster`,
+  );
+  assert.equal(diagnostics.pairDiscoveryChangedSources, 1);
+  assert.equal(diagnostics.boundsChanges, 1);
+  assert.equal(diagnostics.staticRebuilds, 0);
+  ordinaryChecks = 0;
+  check(discovery, bodies.slice(), bounds.slice(), versions.slice());
+  assert.equal(ordinaryChecks, 0);
 });

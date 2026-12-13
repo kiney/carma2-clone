@@ -528,6 +528,15 @@ source ordering, damage and timestep remain unchanged. See
 [implementation and measurements](perf21-persistent-collision-data.md).
 PERF-22 retains redundant rediscovery; PERF-13 retains scene-level performance.
 
+## PERF-33 — pair discovery and guard geometry (2026-12-13)
+
+[PERF-33](body-pair-performance.md#perf-33-shared-collision-geometry)
+extends PERF-22 candidate adjacency across ticks and reuses exact transformed
+endpoints for fresh post-solver paths. These are browser optimizations.
+The original feature order, response equations, damage callbacks, joint
+prediction and 40 ms simulation step remain unchanged. Translation SAT keeps
+the raw edge scale at its degeneracy threshold.
+
 ## PERF-22: collision rediscovery lifetime (2026-10-16)
 
 Evidence: independent browser-engine orchestration using the existing native

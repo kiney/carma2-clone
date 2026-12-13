@@ -21,6 +21,15 @@ export interface BodyBroadphaseDiagnostics {
   pairs: number;
 }
 
+/** Only a producer that validated every source may certify unchanged slots.
+ * The revision must be the one returned after its last index call. Other users
+ * of the index invalidate that certificate, including calls with no changes.
+ */
+export interface BodyBroadphaseUpdate {
+  readonly revision: number;
+  readonly changedSlots: readonly number[];
+}
+
 interface SlotSnapshot {
   body: BroadphaseBody;
   immovable: boolean;
@@ -125,16 +134,61 @@ function quality(root: BoundsNode | undefined): number {
   return root?.relativeCost ?? 1;
 }
 
-/** Balanced median topology with retained per-roster-slot leaf membership. */
+/** In-place deterministic selection; median-of-five pivots bound partition work. */
+function selectMedian(
+  entries: number[],
+  start: number,
+  end: number,
+  target: number,
+  compare: (a: number, b: number) => number,
+): void {
+  const swap = (a: number, b: number) => {
+    const value = entries[a];
+    entries[a] = entries[b];
+    entries[b] = value;
+  };
+  const sortSmall = (lo: number, hi: number) => {
+    for (let i = lo + 1; i < hi; i++)
+      for (let j = i; j > lo && compare(entries[j], entries[j - 1]) < 0; j--)
+        swap(j, j - 1);
+  };
+  while (end - start > 5) {
+    let medians = 0;
+    for (let group = start; group < end; group += 5) {
+      const limit = Math.min(group + 5, end);
+      sortSmall(group, limit);
+      swap(start + medians++, Math.floor((group + limit - 1) / 2));
+    }
+    const middle = start + Math.floor(medians / 2);
+    selectMedian(entries, start, start + medians, middle, compare);
+    const pivot = entries[middle];
+    let lo = start,
+      cursor = start,
+      hi = end;
+    while (cursor < hi) {
+      const order = compare(entries[cursor], pivot);
+      if (order < 0) swap(lo++, cursor++);
+      else if (order > 0) swap(cursor, --hi);
+      else cursor++;
+    }
+    if (target < lo) end = lo;
+    else if (target >= hi) start = hi;
+    else return;
+  }
+  sortSmall(start, end);
+}
+
+/** Balanced median topology built in O(K log K), retaining leaf membership. */
 function buildTree(indices: number[], bounds: readonly Box3[]): PersistentTree {
   const leaves = new Map<number, BoundsNode>();
   const build = (
-    entries: number[],
+    start: number,
+    end: number,
     parent?: BoundsNode,
   ): BoundsNode | undefined => {
-    if (!entries.length) return undefined;
+    if (start === end) return undefined;
     const union = new Box3();
-    for (const index of entries) union.union(bounds[index]);
+    for (let i = start; i < end; i++) union.union(bounds[indices[i]]);
     const node: BoundsNode = {
       bounds: union,
       parent,
@@ -142,32 +196,34 @@ function buildTree(indices: number[], bounds: readonly Box3[]): PersistentTree {
       span: 0,
       relativeCost: 1,
     };
-    if (entries.length <= 4) {
-      node.indices = entries;
-      for (const index of entries) leaves.set(index, node);
+    if (end - start <= 4) {
+      node.indices = indices.slice(start, end);
+      for (const index of node.indices) leaves.set(index, node);
     } else {
-      const extent = union.max.clone().sub(union.min);
+      const extentX = union.max.x * 0.5 - union.min.x * 0.5;
+      const extentY = union.max.y * 0.5 - union.min.y * 0.5;
+      const extentZ = union.max.z * 0.5 - union.min.z * 0.5;
       const axis =
-        extent.x >= extent.y && extent.x >= extent.z
+        extentX >= extentY && extentX >= extentZ
           ? "x"
-          : extent.y >= extent.z
+          : extentY >= extentZ
             ? "y"
             : "z";
       const center = (index: number) =>
         bounds[index].min[axis] * 0.5 + bounds[index].max[axis] * 0.5;
-      entries.sort((a, b) => {
+      const middle = Math.floor((start + end) / 2);
+      selectMedian(indices, start, end, middle, (a, b) => {
         const ca = center(a),
           cb = center(b);
         return ca < cb ? -1 : ca > cb ? 1 : a - b;
       });
-      const middle = Math.floor(entries.length / 2);
-      node.left = build(entries.slice(0, middle), node);
-      node.right = build(entries.slice(middle), node);
+      node.left = build(start, middle, node);
+      node.right = build(middle, end, node);
     }
     updateCost(node);
     return node;
   };
-  const root = build(indices);
+  const root = build(0, indices.length);
   return { root, leaves, quality: quality(root) };
 }
 
@@ -203,29 +259,38 @@ function refit(
  * No mask, attachment-root or identity deduplication semantics live here.
  * Returned pairs have the original nested-loop i-then-j order.
  *
- * Every roster slot and all six exact bound components are validated each call,
- * including nonincident bodies and repeated identities. Both trees retain their
- * median topology until roster/classification/exceptional membership changes.
- * Changed leaves and ancestors refit before queries. Measured aggregate node
- * span relative to root span triggers a rebuild at 1.75x its build-time quality,
- * preventing prolonged degeneration after spatial rearrangement/teleports.
- * Validation is O(B), refitting O(changed ancestors), and rebuild construction
- * O(K log² K). Dense output can still be quadratic; sorting costs O(P log P).
+ * Uncertified calls validate every roster slot and all six bound components.
+ * A producer that has checked the complete roster may supply a revision-bound
+ * changed-slot certificate to avoid repeating that scan. Identity-to-slot maps
+ * select incident sources without scanning the roster, including duplicates.
+ * Each tree rebuilds only when its ordinary slot membership changes or its
+ * measured quality exceeds 1.75x build-time quality. Changed leaves refit first.
+ * Validation is O(B), or O(changed slots) with a valid certificate; construction
+ * is O(K log K). Dense output can be quadratic; sorting costs O(P log P).
  * Exceptional boxes scan eligible bodies to preserve Three's exact semantics.
- * Incident discovery queries both trees for moving sources, and moving only for
- * fixed sources, while validating/refitting the complete roster first.
  */
 export class BodyBroadphase {
   private snapshots: SlotSnapshot[] = [];
   private staticTree: PersistentTree = buildTree([], []);
   private movingTree: PersistentTree = buildTree([], []);
-  private exceptionalStatic: number[] = [];
+  private ordinaryStatic = new Set<number>();
+  private ordinaryMoving = new Set<number>();
+  private moving = new Set<number>();
+  private exceptionalStatic = new Set<number>();
+  private exceptionalMoving = new Set<number>();
+  private bodySlots = new Map<BroadphaseBody, Set<number>>();
+  private currentRevision = 0;
+
+  get revision(): number {
+    return this.currentRevision;
+  }
 
   pairs<Body extends BroadphaseBody>(
     bodies: readonly Body[],
     bounds: readonly Box3[],
     diagnostics?: BodyBroadphaseDiagnostics,
     incidentBodies?: ReadonlySet<Body>,
+    update?: BodyBroadphaseUpdate,
   ): [number, number][] {
     if (bodies.length !== bounds.length)
       throw new Error("Body broadphase requires one bound per body");
@@ -245,55 +310,79 @@ export class BodyBroadphase {
         boundsTests: 0,
         pairs: 0,
       });
-    const moving: number[] = [],
-      ordinaryMoving: number[] = [],
-      ordinaryStatic: number[] = [],
-      exceptionalMoving: number[] = [];
-    this.exceptionalStatic = [];
-    const incident: number[] | undefined = incidentBodies ? [] : undefined;
+    const certified =
+      update?.revision === this.currentRevision &&
+      this.snapshots.length === bodies.length;
+    const slots = certified ? update.changedSlots : undefined;
+    const checks =
+      slots?.length ?? Math.max(bodies.length, this.snapshots.length);
     let rebuildStatic = false,
       rebuildMoving = false;
-    // Validate every slot before any query, even with an empty incident set.
-    for (let i = 0; i < Math.max(bodies.length, this.snapshots.length); i++) {
+    for (let cursor = 0; cursor < checks; cursor++) {
+      const i = slots ? slots[cursor] : cursor;
       const old = this.snapshots[i];
       const body = bodies[i];
-      if (!body) {
-        if (old.immovable) rebuildStatic = true;
-        else rebuildMoving = true;
-        continue;
-      }
       const box = bounds[i];
-      const immovable = Boolean(body.properties.immovable);
-      const ordinary = ordinaryBounds(box);
-      if (incidentBodies?.has(body)) incident!.push(i);
-      if (immovable)
-        (ordinary ? ordinaryStatic : this.exceptionalStatic).push(i);
-      else {
-        moving.push(i);
-        (ordinary ? ordinaryMoving : exceptionalMoving).push(i);
-      }
+      const immovable = body ? Boolean(body.properties.immovable) : false;
+      const ordinary = body ? ordinaryBounds(box) : false;
       const metadataChanged =
         !old ||
+        !body ||
         old.body !== body ||
         old.immovable !== immovable ||
         old.ordinary !== ordinary;
-      const boundsChanged = !old || !unchanged(old, box);
+      const boundsChanged = body && (!old || !unchanged(old, box));
       if (metadataChanged) {
-        if (old?.immovable || immovable) rebuildStatic = true;
-        if ((old && !old.immovable) || !immovable) rebuildMoving = true;
+        const wasStatic = Boolean(old?.ordinary && old.immovable);
+        const wasMoving = Boolean(old?.ordinary && !old.immovable);
+        const isStatic = Boolean(body && ordinary && immovable);
+        const isMoving = Boolean(body && ordinary && !immovable);
+        if (wasStatic !== isStatic) {
+          rebuildStatic = true;
+          if (isStatic) this.ordinaryStatic.add(i);
+          else this.ordinaryStatic.delete(i);
+        }
+        if (wasMoving !== isMoving) {
+          rebuildMoving = true;
+          if (isMoving) this.ordinaryMoving.add(i);
+          else this.ordinaryMoving.delete(i);
+        }
+        this.moving.delete(i);
+        this.exceptionalStatic.delete(i);
+        this.exceptionalMoving.delete(i);
+        if (body && !immovable) this.moving.add(i);
+        if (body && !ordinary)
+          (immovable ? this.exceptionalStatic : this.exceptionalMoving).add(i);
+        if (old?.body !== body) {
+          if (old) {
+            const previousSlots = this.bodySlots.get(old.body)!;
+            previousSlots.delete(i);
+            if (!previousSlots.size) this.bodySlots.delete(old.body);
+          }
+          if (body) {
+            let currentSlots = this.bodySlots.get(body);
+            if (!currentSlots)
+              this.bodySlots.set(body, (currentSlots = new Set()));
+            currentSlots.add(i);
+          }
+        }
       }
       if (boundsChanged) {
         if (diagnostics) diagnostics.boundsChanges++;
-        if (ordinary && !metadataChanged)
+        if (ordinary && old?.ordinary && old.immovable === immovable)
           markChanged(immovable ? this.staticTree : this.movingTree, i);
       }
-      if (metadataChanged || boundsChanged)
+      if (body && (metadataChanged || boundsChanged))
         this.snapshots[i] = snapshot(body, box, immovable, ordinary, old);
     }
     this.snapshots.length = bodies.length;
-    const update = (
+    const incident: number[] | undefined = incidentBodies ? [] : undefined;
+    if (incidentBodies)
+      for (const body of incidentBodies)
+        for (const i of this.bodySlots.get(body) ?? []) incident!.push(i);
+    const updateTree = (
       tree: PersistentTree,
-      entries: number[],
+      entries: ReadonlySet<number>,
       rebuild: boolean,
       isStatic: boolean,
     ): PersistentTree => {
@@ -309,25 +398,25 @@ export class BodyBroadphase {
         if (isStatic) diagnostics.staticRebuilds++;
         else diagnostics.movingRebuilds++;
       }
-      return buildTree(entries, bounds);
+      return buildTree([...entries], bounds);
     };
-    this.staticTree = update(
+    this.staticTree = updateTree(
       this.staticTree,
-      ordinaryStatic,
+      this.ordinaryStatic,
       rebuildStatic,
       true,
     );
-    this.movingTree = update(
+    this.movingTree = updateTree(
       this.movingTree,
-      ordinaryMoving,
+      this.ordinaryMoving,
       rebuildMoving,
       false,
     );
     if (diagnostics) {
-      diagnostics.movable = moving.length;
-      diagnostics.immovable = bodies.length - moving.length;
+      diagnostics.movable = this.moving.size;
+      diagnostics.immovable = bodies.length - this.moving.size;
       diagnostics.exceptionalBounds =
-        exceptionalMoving.length + this.exceptionalStatic.length;
+        this.exceptionalMoving.size + this.exceptionalStatic.size;
     }
     const pairs: [number, number][] = [];
     const check = (source: number, target: number, movingTarget: boolean) => {
@@ -366,18 +455,19 @@ export class BodyBroadphase {
         query(node.right, source, movingTarget, ordinary);
       }
     };
-    for (const source of incident ?? moving) {
-      const ordinary = ordinaryBounds(bounds[source]);
-      const movingSource = !bodies[source].properties.immovable;
+    for (const source of incident ?? this.moving) {
+      const ordinary = this.snapshots[source].ordinary;
+      const movingSource = !this.snapshots[source].immovable;
       if (movingSource) query(this.staticTree.root, source, false, ordinary);
       query(this.movingTree.root, source, true, ordinary);
       if (movingSource)
         for (const target of this.exceptionalStatic)
           check(source, target, false);
-      for (const target of exceptionalMoving) check(source, target, true);
+      for (const target of this.exceptionalMoving) check(source, target, true);
     }
     pairs.sort(([ai, aj], [bi, bj]) => ai - bi || aj - bj);
     if (diagnostics) diagnostics.pairs = pairs.length;
+    this.currentRevision++;
     return pairs;
   }
 }

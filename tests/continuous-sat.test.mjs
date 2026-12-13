@@ -7,6 +7,7 @@ import {
   translationHullFraction,
 } from "../src/physics/continuous-sat.ts";
 import { hullPenetration, transformHull } from "../src/physics/geometry.ts";
+import { hullEdgeDirections } from "../src/physics/sat-directions.ts";
 
 const v = (x = 0, y = 0, z = 0) => new Vector3(x, y, z);
 const box = (x = 1, y = 1, z = 1) => buildBoxHull(v(-x, -y, -z), v(x, y, z));
@@ -156,4 +157,133 @@ test("witness padding rejects numerical near-gaps and unsupported envelopes", ()
   assert.equal(certifiedHullSeparation(a, b, v(), -1, 0), false);
   assert.equal(certifiedHullSeparation(a, b, v(), Infinity, 0), false);
   assert.equal(certifiedHullSeparation(a, b, v(NaN), 0, 0), false);
+});
+
+// Independent eager reference for the pre-PERF-33 translation inequalities.
+// This deliberately visits every raw edge pair, with the original cutoff.
+function rawTranslationFraction(a, b, deltaA, deltaB, depthLimit) {
+  const relative = deltaB.clone().sub(deltaA);
+  const axes = [...a.faces, ...b.faces].map((face) => face.normal.clone());
+  for (const [ai, aj] of a.edges)
+    for (const [bi, bj] of b.edges)
+      axes.push(
+        new Vector3().crossVectors(
+          a.vertices[aj].clone().sub(a.vertices[ai]),
+          b.vertices[bj].clone().sub(b.vertices[bi]),
+        ),
+      );
+  let enter = 0,
+    leave = 1,
+    count = 0;
+  for (const axis of axes) {
+    const squared = axis.lengthSq();
+    if (!Number.isFinite(squared)) return 0;
+    if (squared < 1e-12) continue;
+    axis.multiplyScalar(1 / Math.sqrt(squared));
+    count++;
+    const support = (hull) => {
+      const values = (hull.vertexOrder ?? hull.vertices.map((_, i) => i)).map(
+        (index) => hull.vertices[index].dot(axis),
+      );
+      return [Math.min(...values), Math.max(...values)];
+    };
+    const [al, ah] = support(a),
+      [bl, bh] = support(b),
+      rate = relative.dot(axis);
+    if (![al, ah, bl, bh, rate].every(Number.isFinite)) return 0;
+    for (const [value, speed] of [
+      [ah - bl - depthLimit, -rate],
+      [bh - al - depthLimit, rate],
+    ]) {
+      if (!Number.isFinite(value) || !Number.isFinite(speed)) return 0;
+      if (speed === 0) {
+        if (!(value > 0)) return 1;
+      } else {
+        const crossing = -value / speed;
+        if (speed > 0) enter = Math.max(enter, crossing);
+        else leave = Math.min(leave, crossing);
+        if (!(enter < leave)) return 1;
+      }
+    }
+  }
+  return count && enter < leave ? Math.max(0, enter) : 1;
+}
+
+function edgeStorage(hull, edges) {
+  const start = hull.vertices.length;
+  return {
+    ...hull,
+    vertexOrder: hull.vertexOrder ?? hull.vertices.map((_, i) => i),
+    vertices: [...hull.vertices, ...edges.flatMap((edge) => [v(), edge])],
+    edges: edges.map((_, i) => [start + i * 2, start + i * 2 + 1]),
+  };
+}
+
+test("edge directions remove exact opposite duplicates and retain skew and raw scale", () => {
+  const hull = pose(box());
+  const directions = hullEdgeDirections(hull);
+  assert.equal(hull.edges.length, 12);
+  assert.equal(directions.count, 3);
+  assert.equal(directions.count ** 2, 9); // Previously 12*12 = 144 crosses.
+  const changed = edgeStorage(hull, [
+    v(2, 0, 0),
+    v(-2, -0, -0),
+    v(2, 1e-7, 0),
+    v(4, 0, 0),
+  ]);
+  // The almost parallel direction cannot be merged. Different raw magnitudes
+  // also remain: their crosses can lie on different sides of the axis cutoff.
+  assert.equal(hullEdgeDirections(changed).count, 3);
+  assert.equal(hullEdgeDirections(changed, true).count, 2);
+  changed.vertices.at(-1).y = 0.1;
+  assert.equal(hullEdgeDirections(changed, true).count, 3);
+});
+
+test("continuous SAT matches raw-edge oracle for seeded poses, scales and motion", () => {
+  let seed = 0x1346be;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+  for (let i = 0; i < 48; i++) {
+    const scale = 10 ** ((i % 7) - 3),
+      half = v(scale * 0.3, scale * 0.6, scale * 0.1),
+      h = buildBoxHull(half.clone().negate(), half),
+      rotation = () =>
+        new Quaternion().setFromEuler(new Euler(random(), random(), random())),
+      a = pose(h, v(-scale, scale * random(), 0), rotation()),
+      b = pose(h, v(0, 0, scale * random()), rotation()),
+      da = v(2 * scale, scale * (random() - 0.5), 0),
+      db = v(0, 0, scale * (random() - 0.5)),
+      limit = scale * 1e-5;
+    assert.equal(
+      translationHullFraction(a, b, da, db, limit),
+      rawTranslationFraction(a, b, da, db, limit),
+      `seeded fixture ${i}`,
+    );
+  }
+});
+
+test("continuous SAT retains raw cross cutoffs and conservative invalid arithmetic", () => {
+  const a = pose(box()),
+    b = pose(box(), v(0.5));
+  for (const end of [
+    v(0, 0, 0),
+    v(1e-200, -0, 1e-200),
+    v(0.999999e-6, 0, 0),
+    v(1e-6, 0, 0),
+    v(1.000001e-6, 0, 0),
+    v(1e150, -1e150, 1e150),
+    v(1e308, -1e308, 1e308),
+    v(Infinity, 1, 0),
+    v(NaN, 1, -0),
+  ]) {
+    const changed = edgeStorage(a, [end, end.clone().negate()]),
+      target = edgeStorage(b, [v(0, 1, 0), v(0, -1, 0)]);
+    assert.equal(
+      translationHullFraction(changed, target, v(0.2), v(), 0),
+      rawTranslationFraction(changed, target, v(0.2), v(), 0),
+      `edge ${end.toArray()}`,
+    );
+  }
 });

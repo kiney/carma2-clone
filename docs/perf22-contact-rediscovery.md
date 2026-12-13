@@ -6,7 +6,7 @@ This is browser-engine infrastructure, not a new C2 force/damage formula.
 The original feature ordering, 40 ms step, retry budgets, normal/friction
 solver, positive-impact callbacks and damage/repair paths remain active.
 
-- A tick-owned candidate adjacency retains broadphase discoveries. Every roster
+- [PERF-33](body-pair-performance.md) now retains candidate adjacency across ticks. Every roster
   slot's identity, mobility and certified OLD/NEXT shape/pose version is checked
   before incident filtering. Changed sources query the complete roster, including
   unchanged third bodies. Roster edits rebuild discovery; exact original slot
